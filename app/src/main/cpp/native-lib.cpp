@@ -50,6 +50,10 @@ static retro_get_system_av_info_fn coreGetAVInfo = nullptr;
 static retro_system_info systemInfo = {};
 static std::vector<uint8_t> gameData;
 
+static std::string systemDirectory;
+static std::string saveDirectory;
+static std::string contentDirectory;
+
 static void coreLog(
     enum retro_log_level level,
     const char* format,
@@ -57,12 +61,14 @@ static void coreLog(
 ) {
     va_list args;
     va_start(args, format);
+
     __android_log_vprint(
         ANDROID_LOG_INFO,
         LOG_TAG,
         format,
         args
     );
+
     va_end(args);
 }
 
@@ -83,6 +89,7 @@ static bool environmentCallback(
             if (data) {
                 auto* callback =
                     static_cast<retro_log_callback*>(data);
+
                 callback->log = coreLog;
                 return true;
             }
@@ -91,6 +98,30 @@ static bool environmentCallback(
         case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
             if (data) {
                 *static_cast<bool*>(data) = true;
+                return true;
+            }
+            return false;
+
+        case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+            if (data && !systemDirectory.empty()) {
+                *static_cast<const char**>(data) =
+                    systemDirectory.c_str();
+                return true;
+            }
+            return false;
+
+        case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+            if (data && !saveDirectory.empty()) {
+                *static_cast<const char**>(data) =
+                    saveDirectory.c_str();
+                return true;
+            }
+            return false;
+
+        case RETRO_ENVIRONMENT_GET_CONTENT_DIRECTORY:
+            if (data && !contentDirectory.empty()) {
+                *static_cast<const char**>(data) =
+                    contentDirectory.c_str();
                 return true;
             }
             return false;
@@ -192,7 +223,64 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
     JNIEnv* env,
     jobject
 ) {
-    return env->NewStringUTF("SPPL1 Native Engine 0.5");
+    return env->NewStringUTF("SPPL1 Native Engine 0.6");
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeSetDirectories(
+    JNIEnv* env,
+    jobject,
+    jstring systemPath,
+    jstring savePath,
+    jstring contentPath
+) {
+
+    if (!systemPath || !savePath || !contentPath) {
+        return env->NewStringUTF(
+            "Erro: um ou mais caminhos são inválidos."
+        );
+    }
+
+    const char* systemChars =
+        env->GetStringUTFChars(systemPath, nullptr);
+
+    const char* saveChars =
+        env->GetStringUTFChars(savePath, nullptr);
+
+    const char* contentChars =
+        env->GetStringUTFChars(contentPath, nullptr);
+
+    if (!systemChars || !saveChars || !contentChars) {
+
+        if (systemChars) {
+            env->ReleaseStringUTFChars(systemPath, systemChars);
+        }
+
+        if (saveChars) {
+            env->ReleaseStringUTFChars(savePath, saveChars);
+        }
+
+        if (contentChars) {
+            env->ReleaseStringUTFChars(contentPath, contentChars);
+        }
+
+        return env->NewStringUTF(
+            "Erro ao acessar os caminhos das pastas."
+        );
+    }
+
+    systemDirectory = systemChars;
+    saveDirectory = saveChars;
+    contentDirectory = contentChars;
+
+    env->ReleaseStringUTFChars(systemPath, systemChars);
+    env->ReleaseStringUTFChars(savePath, saveChars);
+    env->ReleaseStringUTFChars(contentPath, contentChars);
+
+    return env->NewStringUTF(
+        "Diretórios do núcleo configurados."
+    );
 }
 
 extern "C"
@@ -202,13 +290,16 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     jobject,
     jstring path
 ) {
+
     closeCore();
 
     const char* corePath =
         env->GetStringUTFChars(path, nullptr);
 
     if (!corePath) {
-        return env->NewStringUTF("Caminho do núcleo inválido.");
+        return env->NewStringUTF(
+            "Caminho do núcleo inválido."
+        );
     }
 
     dlerror();
@@ -221,6 +312,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     env->ReleaseStringUTFChars(path, corePath);
 
     if (!coreHandle) {
+
         const char* error = dlerror();
 
         std::string message = "Erro ao abrir núcleo: ";
@@ -260,6 +352,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     unsigned version = coreApiVersion();
 
     if (version != RETRO_API_VERSION) {
+
         closeCore();
 
         return env->NewStringUTF(
@@ -279,7 +372,8 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     coreInit();
     coreInitialized = true;
 
-    std::string result = "Núcleo carregado e inicializado.";
+    std::string result =
+        "Núcleo carregado e inicializado.";
 
     result += "\nAPI Libretro: ";
     result += std::to_string(version);
@@ -301,6 +395,8 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
 
     result += "\nCarregamento de jogos: preparado";
 
+    result += "\nDiretórios: configurados";
+
     return env->NewStringUTF(result.c_str());
 }
 
@@ -311,6 +407,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     jobject,
     jstring path
 ) {
+
     if (!coreInitialized || !coreLoadGame) {
         return env->NewStringUTF(
             "O núcleo ainda não foi inicializado."
@@ -319,6 +416,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
 
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
+
         gameLoaded = false;
         gameData.clear();
     }
@@ -344,6 +442,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
         );
 
         if (!file) {
+
             env->ReleaseStringUTFChars(path, gamePath);
 
             return env->NewStringUTF(
@@ -357,6 +456,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
         );
 
         if (gameData.empty()) {
+
             env->ReleaseStringUTFChars(path, gamePath);
 
             return env->NewStringUTF(
@@ -373,6 +473,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     env->ReleaseStringUTFChars(path, gamePath);
 
     if (!success) {
+
         gameData.clear();
 
         return env->NewStringUTF(
