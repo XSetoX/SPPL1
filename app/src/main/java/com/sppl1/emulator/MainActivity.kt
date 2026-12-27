@@ -59,6 +59,13 @@ private object Pad {
     const val R3 = 15
 }
 
+private val screenRatios = listOf(
+    "4:3",
+    "16:9",
+    "16:10",
+    "Esticar"
+)
+
 class MainActivity : ComponentActivity() {
 
     companion object {
@@ -207,7 +214,6 @@ fun VirtualControls(
             )
             .padding(12.dp)
     ) {
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -235,7 +241,6 @@ fun VirtualControls(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -245,13 +250,9 @@ fun VirtualControls(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     VirtualButton("←", Pad.LEFT, setButton, size = 54)
-
                     Spacer(Modifier.width(4.dp))
-
                     VirtualButton("↓", Pad.DOWN, setButton, size = 54)
-
                     Spacer(Modifier.width(4.dp))
-
                     VirtualButton("→", Pad.RIGHT, setButton, size = 54)
                 }
             }
@@ -292,6 +293,177 @@ fun VirtualControls(
 }
 
 @Composable
+fun VideoScreen(
+    setSurface: (Surface?) -> String,
+    ratio: String
+) {
+    val videoModifier = when (ratio) {
+        "16:9" -> Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+
+        "16:10" -> Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 10f)
+
+        "Esticar" -> Modifier
+            .fillMaxWidth()
+            .height(200.dp)
+
+        else -> Modifier
+            .fillMaxWidth()
+            .aspectRatio(4f / 3f)
+    }
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+        AndroidView(
+            factory = { viewContext ->
+                SurfaceView(viewContext).apply {
+                    setBackgroundColor(
+                        android.graphics.Color.BLACK
+                    )
+
+                    holder.addCallback(
+                        object : SurfaceHolder.Callback {
+
+                            override fun surfaceCreated(
+                                holder: SurfaceHolder
+                            ) {
+                                setSurface(holder.surface)
+                            }
+
+                            override fun surfaceChanged(
+                                holder: SurfaceHolder,
+                                format: Int,
+                                width: Int,
+                                height: Int
+                            ) {
+                                setSurface(holder.surface)
+                            }
+
+                            override fun surfaceDestroyed(
+                                holder: SurfaceHolder
+                            ) {
+                                setSurface(null)
+                            }
+                        }
+                    )
+                }
+            },
+            modifier = videoModifier
+        )
+    }
+}
+
+@Composable
+fun DisplaySettings(
+    ratio: String,
+    onRatioChange: (String) -> Unit
+) {
+    var expanded by remember {
+        mutableStateOf(false)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Panel,
+                RoundedCornerShape(18.dp)
+            )
+            .padding(18.dp)
+    ) {
+        Text(
+            "Configurações de vídeo",
+            color = White,
+            fontSize = 21.sp
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Text(
+            "Escolha a proporção da tela dos jogos.",
+            color = Color.LightGray,
+            fontSize = 13.sp
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        Text(
+            "Proporção da tela",
+            color = White,
+            fontSize = 15.sp
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Box {
+            OutlinedButton(
+                onClick = {
+                    expanded = true
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    ratio,
+                    color = White
+                )
+
+                Spacer(Modifier.weight(1f))
+
+                Icon(
+                    Icons.Default.ArrowDropDown,
+                    contentDescription = "Selecionar proporção"
+                )
+            }
+
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = {
+                    expanded = false
+                }
+            ) {
+                screenRatios.forEach { option ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(option)
+                        },
+                        onClick = {
+                            onRatioChange(option)
+                            expanded = false
+                        },
+                        trailingIcon = {
+                            if (ratio == option) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = "Selecionado"
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        Text(
+            when (ratio) {
+                "16:9" -> "Formato widescreen."
+                "16:10" -> "Formato intermediário."
+                "Esticar" -> "A imagem ocupará toda a largura e poderá ficar distorcida."
+                else -> "Formato clássico de televisão e jogos de PS1."
+            },
+            color = Color.LightGray,
+            fontSize = 13.sp
+        )
+    }
+}
+
+@Composable
 fun SPPL1App(
     engineVersion: String,
     coreStatus: String,
@@ -300,6 +472,19 @@ fun SPPL1App(
     setButton: (Int, Boolean) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+
+    val preferences = remember {
+        context.getSharedPreferences(
+            "sppl1_settings",
+            android.content.Context.MODE_PRIVATE
+        )
+    }
+
+    var ratio by remember {
+        mutableStateOf(
+            preferences.getString("screen_ratio", "4:3") ?: "4:3"
+        )
+    }
 
     val mainHandler = remember {
         Handler(Looper.getMainLooper())
@@ -353,7 +538,6 @@ fun SPPL1App(
             Thread {
                 try {
                     val resolver = context.contentResolver
-
                     var fileName = "jogo_ps1"
 
                     resolver.query(
@@ -407,7 +591,6 @@ fun SPPL1App(
                     mainHandler.post {
                         importStatus =
                             "Erro ao importar: ${error.message}"
-
                         importing = false
                     }
                 }
@@ -424,7 +607,6 @@ fun SPPL1App(
     ) {
         Scaffold(
             containerColor = Background,
-
             bottomBar = {
                 NavigationBar(containerColor = Panel) {
                     val navigationItems = listOf(
@@ -461,7 +643,6 @@ fun SPPL1App(
                     .padding(padding)
                     .padding(20.dp)
             ) {
-
                 Text(
                     "SPPL1",
                     color = White,
@@ -499,44 +680,9 @@ fun SPPL1App(
 
                         Spacer(Modifier.height(8.dp))
 
-                        AndroidView(
-                            factory = { viewContext ->
-                                SurfaceView(viewContext).apply {
-
-                                    setBackgroundColor(
-                                        android.graphics.Color.BLACK
-                                    )
-
-                                    holder.addCallback(
-                                        object : SurfaceHolder.Callback {
-
-                                            override fun surfaceCreated(
-                                                holder: SurfaceHolder
-                                            ) {
-                                                setSurface(holder.surface)
-                                            }
-
-                                            override fun surfaceChanged(
-                                                holder: SurfaceHolder,
-                                                format: Int,
-                                                width: Int,
-                                                height: Int
-                                            ) {
-                                                setSurface(holder.surface)
-                                            }
-
-                                            override fun surfaceDestroyed(
-                                                holder: SurfaceHolder
-                                            ) {
-                                                setSurface(null)
-                                            }
-                                        }
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(200.dp)
+                        VideoScreen(
+                            setSurface = setSurface,
+                            ratio = ratio
                         )
 
                         Spacer(Modifier.height(12.dp))
@@ -613,20 +759,16 @@ fun SPPL1App(
                         Spacer(Modifier.height(18.dp))
 
                         if (games.isEmpty()) {
-
                             Text(
                                 "Sua biblioteca está vazia.",
                                 color = Color.LightGray
                             )
-
                         } else {
-
                             LazyColumn {
                                 items(
                                     games,
                                     key = { it.absolutePath }
                                 ) { game ->
-
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -704,10 +846,18 @@ fun SPPL1App(
                         "Futuramente: reconhecimento e tradução de textos dos jogos."
                     )
 
-                    3 -> PlaceholderPage(
-                        "Configurações",
-                        "Futuramente: gráficos, desempenho, controles e compatibilidade."
-                    )
+                    3 -> {
+                        DisplaySettings(
+                            ratio = ratio,
+                            onRatioChange = { newRatio ->
+                                ratio = newRatio
+
+                                preferences.edit()
+                                    .putString("screen_ratio", newRatio)
+                                    .apply()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -728,7 +878,6 @@ fun PlaceholderPage(
             )
             .padding(20.dp)
     ) {
-
         Text(
             title,
             color = White,
