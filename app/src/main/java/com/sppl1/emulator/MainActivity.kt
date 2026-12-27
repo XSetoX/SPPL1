@@ -31,6 +31,7 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
 import java.io.File
 
 private val Background = Color(0xFF090B16)
@@ -60,6 +61,7 @@ private object Pad {
 }
 
 private val screenRatios = listOf(
+    "Original",
     "4:3",
     "16:9",
     "16:10",
@@ -75,6 +77,8 @@ class MainActivity : ComponentActivity() {
     }
 
     external fun nativeGetVersion(): String
+
+    external fun nativeGetVideoGeometry(): IntArray
 
     external fun nativeSetDirectories(
         system: String,
@@ -134,7 +138,10 @@ class MainActivity : ComponentActivity() {
                 coreStatus = coreStatus,
                 loadGame = ::nativeLoadGame,
                 setSurface = ::nativeSetSurface,
-                setButton = ::nativeSetButtonState
+                setButton = ::nativeSetButtonState,
+                getVideoGeometry = {
+                    nativeGetVideoGeometry()
+                }
             )
         }
     }
@@ -295,30 +302,45 @@ fun VirtualControls(
 @Composable
 fun VideoScreen(
     setSurface: (Surface?) -> String,
-    ratio: String
+    ratio: String,
+    originalWidth: Int,
+    originalHeight: Int
 ) {
-    val videoModifier = when (ratio) {
-        "16:9" -> Modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 9f)
-
-        "16:10" -> Modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 10f)
-
-        "Esticar" -> Modifier
-            .fillMaxWidth()
-            .height(200.dp)
-
-        else -> Modifier
-            .fillMaxWidth()
-            .aspectRatio(4f / 3f)
+    val originalAspect = if (
+        originalWidth > 0 && originalHeight > 0
+    ) {
+        originalWidth.toFloat() / originalHeight.toFloat()
+    } else {
+        4f / 3f
     }
 
-    Box(
+    val aspect = when (ratio) {
+        "Original" -> originalAspect
+        "16:9" -> 16f / 9f
+        "16:10" -> 16f / 10f
+        else -> 4f / 3f
+    }
+
+    BoxWithConstraints(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {
+        val videoModifier = if (ratio == "Esticar") {
+            Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+        } else {
+            val availableHeight = minOf(maxHeight, 240.dp)
+            val widthByHeight = availableHeight * aspect
+            val videoWidth = minOf(maxWidth, widthByHeight)
+            val videoHeight = videoWidth / aspect
+
+            Modifier.size(
+                width = videoWidth,
+                height = videoHeight
+            )
+        }
+
         AndroidView(
             factory = { viewContext ->
                 SurfaceView(viewContext).apply {
@@ -361,10 +383,20 @@ fun VideoScreen(
 @Composable
 fun DisplaySettings(
     ratio: String,
-    onRatioChange: (String) -> Unit
+    onRatioChange: (String) -> Unit,
+    originalWidth: Int,
+    originalHeight: Int
 ) {
     var expanded by remember {
         mutableStateOf(false)
+    }
+
+    val resolutionDescription = if (
+        originalWidth > 0 && originalHeight > 0
+    ) {
+        "$originalWidth × $originalHeight"
+    } else {
+        "Aguardando resolução do jogo"
     }
 
     Column(
@@ -452,10 +484,20 @@ fun DisplaySettings(
 
         Text(
             when (ratio) {
-                "16:9" -> "Formato widescreen."
-                "16:10" -> "Formato intermediário."
-                "Esticar" -> "A imagem ocupará toda a largura e poderá ficar distorcida."
-                else -> "Formato clássico de televisão e jogos de PS1."
+                "Original" ->
+                    "Usa a proporção original do jogo. Resolução detectada: $resolutionDescription"
+
+                "16:9" ->
+                    "Formato widescreen."
+
+                "16:10" ->
+                    "Formato intermediário."
+
+                "Esticar" ->
+                    "A imagem ocupará toda a largura e poderá ficar distorcida."
+
+                else ->
+                    "Formato clássico de televisão e jogos de PS1."
             },
             color = Color.LightGray,
             fontSize = 13.sp
@@ -469,7 +511,8 @@ fun SPPL1App(
     coreStatus: String,
     loadGame: (String) -> String,
     setSurface: (Surface?) -> String,
-    setButton: (Int, Boolean) -> Unit
+    setButton: (Int, Boolean) -> Unit,
+    getVideoGeometry: () -> IntArray
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -484,6 +527,31 @@ fun SPPL1App(
         mutableStateOf(
             preferences.getString("screen_ratio", "4:3") ?: "4:3"
         )
+    }
+
+    var videoWidth by remember {
+        mutableIntStateOf(0)
+    }
+
+    var videoHeight by remember {
+        mutableIntStateOf(0)
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            try {
+                val dimensions = getVideoGeometry()
+
+                if (dimensions.size >= 2) {
+                    videoWidth = dimensions[0]
+                    videoHeight = dimensions[1]
+                }
+            } catch (_: Exception) {
+                // A leitura será repetida no próximo ciclo.
+            }
+
+            delay(250)
+        }
     }
 
     val mainHandler = remember {
@@ -682,7 +750,9 @@ fun SPPL1App(
 
                         VideoScreen(
                             setSurface = setSurface,
-                            ratio = ratio
+                            ratio = ratio,
+                            originalWidth = videoWidth,
+                            originalHeight = videoHeight
                         )
 
                         Spacer(Modifier.height(12.dp))
@@ -855,7 +925,9 @@ fun SPPL1App(
                                 preferences.edit()
                                     .putString("screen_ratio", newRatio)
                                     .apply()
-                            }
+                            },
+                            originalWidth = videoWidth,
+                            originalHeight = videoHeight
                         )
                     }
                 }
