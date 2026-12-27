@@ -5,6 +5,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
 
 private val Background = Color(0xFF090B16)
@@ -38,12 +42,17 @@ class MainActivity : ComponentActivity() {
     }
 
     external fun nativeGetVersion(): String
+
     external fun nativeSetDirectories(
         system: String,
         saves: String,
         games: String
     ): String
+
+    external fun nativeSetSurface(surface: Surface?): String
+
     external fun nativeLoadCore(path: String): String
+
     external fun nativeLoadGame(path: String): String
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,9 +70,7 @@ class MainActivity : ComponentActivity() {
             mkdirs()
         }
 
-        val statesDirectory = File(filesDir, "states").apply {
-            mkdirs()
-        }
+        File(filesDir, "states").mkdirs()
 
         val directoriesStatus = nativeSetDirectories(
             systemDirectory.absolutePath,
@@ -85,11 +92,17 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SPPL1App(
-                engineVersion,
-                coreStatus,
-                ::nativeLoadGame
+                engineVersion = engineVersion,
+                coreStatus = coreStatus,
+                loadGame = ::nativeLoadGame,
+                setSurface = ::nativeSetSurface
             )
         }
+    }
+
+    override fun onDestroy() {
+        nativeSetSurface(null)
+        super.onDestroy()
     }
 }
 
@@ -97,7 +110,8 @@ class MainActivity : ComponentActivity() {
 fun SPPL1App(
     engineVersion: String,
     coreStatus: String,
-    loadGame: (String) -> String
+    loadGame: (String) -> String,
+    setSurface: (Surface?) -> String
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -227,7 +241,6 @@ fun SPPL1App(
 
             bottomBar = {
                 NavigationBar(containerColor = Panel) {
-
                     val navigationItems = listOf(
                         "Jogos" to Icons.Default.SportsEsports,
                         "Online" to Icons.Default.Public,
@@ -288,12 +301,66 @@ fun SPPL1App(
                 )
 
                 Spacer(
-                    modifier = Modifier.height(28.dp)
+                    modifier = Modifier.height(20.dp)
                 )
 
                 when (selectedTab) {
 
                     0 -> {
+                        Text(
+                            "Tela do emulador",
+                            color = White,
+                            fontSize = 18.sp
+                        )
+
+                        Spacer(
+                            modifier = Modifier.height(8.dp)
+                        )
+
+                        AndroidView(
+                            factory = { viewContext ->
+                                SurfaceView(viewContext).apply {
+
+                                    setBackgroundColor(
+                                        android.graphics.Color.BLACK
+                                    )
+
+                                    holder.addCallback(
+                                        object : SurfaceHolder.Callback {
+
+                                            override fun surfaceCreated(
+                                                holder: SurfaceHolder
+                                            ) {
+                                                setSurface(holder.surface)
+                                            }
+
+                                            override fun surfaceChanged(
+                                                holder: SurfaceHolder,
+                                                format: Int,
+                                                width: Int,
+                                                height: Int
+                                            ) {
+                                                setSurface(holder.surface)
+                                            }
+
+                                            override fun surfaceDestroyed(
+                                                holder: SurfaceHolder
+                                            ) {
+                                                setSurface(null)
+                                            }
+                                        }
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(200.dp)
+                        )
+
+                        Spacer(
+                            modifier = Modifier.height(18.dp)
+                        )
+
                         Text(
                             "Minha biblioteca",
                             color = White,
@@ -396,7 +463,6 @@ fun SPPL1App(
                                             containerColor = Panel
                                         )
                                     ) {
-
                                         Column(
                                             modifier = Modifier.padding(16.dp)
                                         ) {
