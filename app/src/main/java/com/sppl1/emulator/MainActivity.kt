@@ -15,7 +15,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -35,20 +34,24 @@ class MainActivity : ComponentActivity() {
     }
 
     external fun nativeGetVersion(): String
+    external fun nativeLoadCore(path: String): String
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val engineVersion = nativeGetVersion()
+        val coreStatus = nativeLoadCore(
+            applicationInfo.nativeLibraryDir + "/libretro.so"
+        )
 
         setContent {
-            SPPL1App(engineVersion)
+            SPPL1App(engineVersion, coreStatus)
         }
     }
 }
 
 @Composable
-fun SPPL1App(engineVersion: String) {
+fun SPPL1App(engineVersion: String, coreStatus: String) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var games by remember { mutableStateOf(listOf<String>()) }
 
@@ -56,8 +59,7 @@ fun SPPL1App(engineVersion: String) {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         uri?.let {
-            val name = it.lastPathSegment ?: "Jogo selecionado"
-            games = games + name
+            games = games + (it.lastPathSegment ?: "Jogo selecionado")
         }
     }
 
@@ -108,6 +110,12 @@ fun SPPL1App(engineVersion: String) {
 
                 Text(
                     engineVersion,
+                    color = Color.LightGray,
+                    fontSize = 11.sp
+                )
+
+                Text(
+                    coreStatus,
                     color = Color.LightGray,
                     fontSize = 11.sp
                 )
