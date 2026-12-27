@@ -38,17 +38,50 @@ class MainActivity : ComponentActivity() {
     }
 
     external fun nativeGetVersion(): String
+    external fun nativeSetDirectories(
+        system: String,
+        saves: String,
+        games: String
+    ): String
     external fun nativeLoadCore(path: String): String
     external fun nativeLoadGame(path: String): String
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val systemDirectory = File(filesDir, "system").apply {
+            mkdirs()
+        }
+
+        val savesDirectory = File(filesDir, "saves").apply {
+            mkdirs()
+        }
+
+        val gamesDirectory = File(filesDir, "games").apply {
+            mkdirs()
+        }
+
+        val statesDirectory = File(filesDir, "states").apply {
+            mkdirs()
+        }
+
+        val directoriesStatus = nativeSetDirectories(
+            systemDirectory.absolutePath,
+            savesDirectory.absolutePath,
+            gamesDirectory.absolutePath
+        )
+
         val engineVersion = nativeGetVersion()
 
-        val coreStatus = nativeLoadCore(
-            applicationInfo.nativeLibraryDir + "/libretro.so"
-        )
+        val coreStatus = if (
+            directoriesStatus.startsWith("Diretórios")
+        ) {
+            nativeLoadCore(
+                applicationInfo.nativeLibraryDir + "/libretro.so"
+            )
+        } else {
+            directoriesStatus
+        }
 
         setContent {
             SPPL1App(
@@ -70,31 +103,6 @@ fun SPPL1App(
 
     val mainHandler = remember {
         Handler(Looper.getMainLooper())
-    }
-
-    // Pastas internas do emulador
-    val systemDirectory = remember {
-        File(context.filesDir, "system").apply {
-            mkdirs()
-        }
-    }
-
-    val savesDirectory = remember {
-        File(context.filesDir, "saves").apply {
-            mkdirs()
-        }
-    }
-
-    val statesDirectory = remember {
-        File(context.filesDir, "states").apply {
-            mkdirs()
-        }
-    }
-
-    val directoriesReady = remember {
-        systemDirectory.isDirectory &&
-        savesDirectory.isDirectory &&
-        statesDirectory.isDirectory
     }
 
     var selectedTab by remember {
@@ -199,6 +207,7 @@ fun SPPL1App(
                     mainHandler.post {
                         importStatus =
                             "Erro ao importar: ${error.message}"
+
                         importing = false
                     }
                 }
@@ -276,20 +285,6 @@ fun SPPL1App(
                     coreStatus,
                     color = Color.LightGray,
                     fontSize = 11.sp
-                )
-
-                Text(
-                    if (directoriesReady) {
-                        "Pastas internas: prontas"
-                    } else {
-                        "Erro ao criar pastas internas."
-                    },
-                    color = if (directoriesReady) {
-                        Color(0xFF70DDA0)
-                    } else {
-                        Color.Red
-                    },
-                    fontSize = 12.sp
                 )
 
                 Spacer(
@@ -426,6 +421,7 @@ fun SPPL1App(
                                             Button(
                                                 onClick = {
                                                     loadingGame = true
+
                                                     gameStatus =
                                                         "Preparando carregamento..."
 
