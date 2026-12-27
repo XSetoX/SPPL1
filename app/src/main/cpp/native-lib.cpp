@@ -1,3 +1,4 @@
+
 #include <jni.h>
 #include <string>
 #include <dlfcn.h>
@@ -10,8 +11,7 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
         JNIEnv* env,
         jobject) {
 
-    std::string version = "SPPL1 Native Engine 0.1";
-    return env->NewStringUTF(version.c_str());
+    return env->NewStringUTF("SPPL1 Native Engine 0.2");
 }
 
 extern "C"
@@ -28,15 +28,43 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
         coreHandle = nullptr;
     }
 
+    dlerror();
     coreHandle = dlopen(corePath, RTLD_NOW | RTLD_LOCAL);
 
     env->ReleaseStringUTFChars(path, corePath);
 
     if (coreHandle == nullptr) {
         const char* error = dlerror();
-        std::string message = "Erro ao carregar núcleo: ";
-        message += error ? error : "desconhecido";
-        return env->NewStringUTF(message.c_str());
+        return env->NewStringUTF(error ? error : "Erro desconhecido");
+    }
+
+    const char* functions[] = {
+        "retro_api_version",
+        "retro_set_environment",
+        "retro_set_video_refresh",
+        "retro_set_audio_sample",
+        "retro_set_audio_sample_batch",
+        "retro_set_input_poll",
+        "retro_set_input_state",
+        "retro_init",
+        "retro_deinit",
+        "retro_get_system_info",
+        "retro_get_system_av_info",
+        "retro_load_game",
+        "retro_unload_game",
+        "retro_run"
+    };
+
+    for (const char* function : functions) {
+        dlerror();
+
+        if (dlsym(coreHandle, function) == nullptr) {
+            std::string error = "Função Libretro ausente: ";
+            error += function;
+            dlclose(coreHandle);
+            coreHandle = nullptr;
+            return env->NewStringUTF(error.c_str());
+        }
     }
 
     using ApiVersion = unsigned (*)();
@@ -45,16 +73,11 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
         dlsym(coreHandle, "retro_api_version")
     );
 
-    if (apiVersion == nullptr) {
-        dlclose(coreHandle);
-        coreHandle = nullptr;
-        return env->NewStringUTF(
-            "Biblioteca aberta, mas a função Libretro não foi encontrada."
-        );
-    }
+    std::string result = "PCSX-ReARMed carregado! ";
+    result += "API Libretro: ";
+    result += std::to_string(apiVersion());
 
-    std::string message = "PCSX-ReARMed carregado! Libretro API: ";
-    message += std::to_string(apiVersion());
+    result += " | Funções essenciais encontradas: 14";
 
-    return env->NewStringUTF(message.c_str());
+    return env->NewStringUTF(result.c_str());
 }
