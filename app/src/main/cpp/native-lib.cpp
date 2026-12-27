@@ -82,10 +82,33 @@ static retro_pixel_format currentPixelFormat =
     RETRO_PIXEL_FORMAT_0RGB1555;
 
 // --------------------------------------------------
+// DETECÇÃO DA RESOLUÇÃO DO VÍDEO
+// --------------------------------------------------
+
+static std::atomic<unsigned> videoWidth(0);
+static std::atomic<unsigned> videoHeight(0);
+
+static void updateVideoGeometry(
+    unsigned width,
+    unsigned height
+) {
+    if (width == 0 || height == 0) {
+        return;
+    }
+
+    videoWidth.store(width);
+    videoHeight.store(height);
+}
+
+static void resetVideoGeometry() {
+    videoWidth.store(0);
+    videoHeight.store(0);
+}
+
+// --------------------------------------------------
 // CONTROLES LIBRETRO
 // --------------------------------------------------
 
-// IDs seguem exatamente RETRO_DEVICE_ID_JOYPAD.
 static std::array<std::atomic<bool>, 16> joypadButtons = {};
 
 static void resetJoypad() {
@@ -668,6 +691,10 @@ static void videoCallback(
         return;
     }
 
+    // Atualiza a resolução real recebida do núcleo.
+    // Isso também funciona quando a resolução muda durante o jogo.
+    updateVideoGeometry(width, height);
+
     std::lock_guard<std::mutex> lock(videoMutex);
 
     if (!videoWindow) {
@@ -803,6 +830,7 @@ static void closeCore() {
     stopEmulation();
     closeAudio();
     resetJoypad();
+    resetVideoGeometry();
 
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
@@ -851,8 +879,39 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
     jobject
 ) {
     return env->NewStringUTF(
-        "SPPL1 Native Engine 1.1 - Virtual Controls"
+        "SPPL1 Native Engine 1.2 - Dynamic Video Geometry"
     );
+}
+
+// --------------------------------------------------
+// CONSULTAR RESOLUÇÃO ATUAL DO VÍDEO
+// --------------------------------------------------
+
+extern "C"
+JNIEXPORT jintArray JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeGetVideoGeometry(
+    JNIEnv* env,
+    jobject
+) {
+    jint dimensions[2] = {
+        static_cast<jint>(videoWidth.load()),
+        static_cast<jint>(videoHeight.load())
+    };
+
+    jintArray result = env->NewIntArray(2);
+
+    if (!result) {
+        return nullptr;
+    }
+
+    env->SetIntArrayRegion(
+        result,
+        0,
+        2,
+        dimensions
+    );
+
+    return result;
 }
 
 // --------------------------------------------------
@@ -1098,6 +1157,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     result += "\nRenderizador Android: preparado";
     result += "\nÁudio OpenSL ES: preparado";
     result += "\nControles virtuais: preparados";
+    result += "\nDetecção dinâmica de resolução: preparada";
     result += "\nCiclo de emulação: preparado";
 
     return env->NewStringUTF(result.c_str());
@@ -1123,6 +1183,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     stopEmulation();
     closeAudio();
     resetJoypad();
+    resetVideoGeometry();
 
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
@@ -1196,6 +1257,14 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     retro_system_av_info avInfo = {};
     coreGetAVInfo(&avInfo);
 
+    // A geometria base serve como resolução inicial.
+    // O videoCallback substituirá esses valores pela
+    // resolução real assim que receber o primeiro quadro.
+    updateVideoGeometry(
+        avInfo.geometry.base_width,
+        avInfo.geometry.base_height
+    );
+
     double fps = avInfo.timing.fps;
     double sampleRate = avInfo.timing.sample_rate;
 
@@ -1206,10 +1275,10 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     std::string result = "Jogo aceito pelo núcleo.";
 
     result += "\nLargura: ";
-    result += std::to_string(avInfo.geometry.base_width);
+    result += std::to_string(videoWidth.load());
 
     result += "\nAltura: ";
-    result += std::to_string(avInfo.geometry.base_height);
+    result += std::to_string(videoHeight.load());
 
     result += "\nTaxa de quadros: ";
     result += std::to_string(fps);
@@ -1221,6 +1290,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     result += audioStarted ? "iniciado" : "indisponível";
 
     result += "\nControles virtuais: ativos";
+    result += "\nDetecção dinâmica de resolução: ativa";
     result += "\nCiclo de emulação: iniciado";
 
     return env->NewStringUTF(result.c_str());
