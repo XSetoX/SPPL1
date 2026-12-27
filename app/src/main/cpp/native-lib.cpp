@@ -82,6 +82,19 @@ static retro_pixel_format currentPixelFormat =
     RETRO_PIXEL_FORMAT_0RGB1555;
 
 // --------------------------------------------------
+// CONTROLES LIBRETRO
+// --------------------------------------------------
+
+// IDs seguem exatamente RETRO_DEVICE_ID_JOYPAD.
+static std::array<std::atomic<bool>, 16> joypadButtons = {};
+
+static void resetJoypad() {
+    for (auto& button : joypadButtons) {
+        button.store(false);
+    }
+}
+
+// --------------------------------------------------
 // AUDIO NATIVO OPENSL ES
 // --------------------------------------------------
 
@@ -108,7 +121,6 @@ static size_t audioNextBuffer = 0;
 static std::mutex audioMutex;
 static std::atomic<bool> audioReady(false);
 
-// Controle de callbacks em andamento.
 static std::mutex audioCallbackMutex;
 static std::condition_variable audioCallbackCondition;
 static bool audioClosing = true;
@@ -224,7 +236,6 @@ static void audioQueueCallback(
 }
 
 static void closeAudio() {
-    // Bloqueia novas callbacks antes de encerrar o player.
     {
         std::lock_guard<std::mutex> lock(audioCallbackMutex);
 
@@ -249,7 +260,6 @@ static void closeAudio() {
         (*audioBufferQueue)->Clear(audioBufferQueue);
     }
 
-    // Aguarda todas as callbacks que já estavam executando.
     {
         std::unique_lock<std::mutex> lock(audioCallbackMutex);
 
@@ -314,12 +324,6 @@ static bool initializeAudio(double sampleRate) {
     );
 
     if (result != SL_RESULT_SUCCESS) {
-        __android_log_print(
-            ANDROID_LOG_ERROR,
-            LOG_TAG,
-            "Falha ao criar motor OpenSL ES."
-        );
-
         closeAudio();
         return false;
     }
@@ -466,7 +470,6 @@ static bool initializeAudio(double sampleRate) {
 
     audioNextBuffer = 0;
 
-    // Prepara os buffers antes de iniciar a reprodução.
     for (size_t i = 0; i < AUDIO_QUEUE_BUFFERS; ++i) {
         fillAudioBuffer(i);
     }
@@ -534,13 +537,6 @@ static void startEmulation(double fps) {
 
         auto nextFrame = Clock::now();
 
-        __android_log_print(
-            ANDROID_LOG_INFO,
-            LOG_TAG,
-            "Ciclo de emulação iniciado: %.2f FPS",
-            fps
-        );
-
         while (emulationRunning.load()) {
             if (coreRun && gameLoaded) {
                 coreRun();
@@ -558,12 +554,6 @@ static void startEmulation(double fps) {
                 nextFrame = now;
             }
         }
-
-        __android_log_print(
-            ANDROID_LOG_INFO,
-            LOG_TAG,
-            "Ciclo de emulação encerrado."
-        );
     });
 }
 
@@ -624,7 +614,6 @@ static bool environmentCallback(
             if (data && !systemDirectory.empty()) {
                 *static_cast<const char**>(data) =
                     systemDirectory.c_str();
-
                 return true;
             }
             return false;
@@ -633,7 +622,6 @@ static bool environmentCallback(
             if (data && !saveDirectory.empty()) {
                 *static_cast<const char**>(data) =
                     saveDirectory.c_str();
-
                 return true;
             }
             return false;
@@ -642,7 +630,6 @@ static bool environmentCallback(
             if (data && !contentDirectory.empty()) {
                 *static_cast<const char**>(data) =
                     contentDirectory.c_str();
-
                 return true;
             }
             return false;
@@ -768,11 +755,7 @@ static void videoCallback(
 // --------------------------------------------------
 
 static void audioCallback(int16_t left, int16_t right) {
-    int16_t samples[2] = {
-        left,
-        right
-    };
-
+    int16_t samples[2] = { left, right };
     pushAudioSamples(samples, 2);
 }
 
@@ -785,7 +768,6 @@ static size_t audioBatchCallback(
     }
 
     pushAudioSamples(data, frames * 2);
-
     return frames;
 }
 
@@ -794,6 +776,7 @@ static size_t audioBatchCallback(
 // --------------------------------------------------
 
 static void inputPollCallback() {
+    // Os estados são atualizados diretamente pelo Android.
 }
 
 static int16_t inputStateCallback(
@@ -802,12 +785,14 @@ static int16_t inputStateCallback(
     unsigned index,
     unsigned id
 ) {
-    (void)port;
-    (void)device;
-    (void)index;
-    (void)id;
+    if (port != 0 ||
+        device != RETRO_DEVICE_JOYPAD ||
+        index != 0 ||
+        id >= joypadButtons.size()) {
+        return 0;
+    }
 
-    return 0;
+    return joypadButtons[id].load() ? 1 : 0;
 }
 
 // --------------------------------------------------
@@ -816,8 +801,8 @@ static int16_t inputStateCallback(
 
 static void closeCore() {
     stopEmulation();
-
     closeAudio();
+    resetJoypad();
 
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
@@ -866,8 +851,28 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
     jobject
 ) {
     return env->NewStringUTF(
-        "SPPL1 Native Engine 1.0 - Audio Callback Sync"
+        "SPPL1 Native Engine 1.1 - Virtual Controls"
     );
+}
+
+// --------------------------------------------------
+// RECEBER ESTADO DOS BOTÕES DO ANDROID
+// --------------------------------------------------
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeSetButtonState(
+    JNIEnv*,
+    jobject,
+    jint button,
+    jboolean pressed
+) {
+    if (button < 0 ||
+        button >= static_cast<jint>(joypadButtons.size())) {
+        return;
+    }
+
+    joypadButtons[button].store(pressed == JNI_TRUE);
 }
 
 // --------------------------------------------------
@@ -884,10 +889,7 @@ Java_com_sppl1_emulator_MainActivity_nativeSetSurface(
     ANativeWindow* newWindow = nullptr;
 
     if (surface) {
-        newWindow = ANativeWindow_fromSurface(
-            env,
-            surface
-        );
+        newWindow = ANativeWindow_fromSurface(env, surface);
 
         if (!newWindow) {
             return env->NewStringUTF(
@@ -950,24 +952,15 @@ Java_com_sppl1_emulator_MainActivity_nativeSetDirectories(
 
     if (!systemChars || !saveChars || !contentChars) {
         if (systemChars) {
-            env->ReleaseStringUTFChars(
-                systemPath,
-                systemChars
-            );
+            env->ReleaseStringUTFChars(systemPath, systemChars);
         }
 
         if (saveChars) {
-            env->ReleaseStringUTFChars(
-                savePath,
-                saveChars
-            );
+            env->ReleaseStringUTFChars(savePath, saveChars);
         }
 
         if (contentChars) {
-            env->ReleaseStringUTFChars(
-                contentPath,
-                contentChars
-            );
+            env->ReleaseStringUTFChars(contentPath, contentChars);
         }
 
         return env->NewStringUTF(
@@ -1104,6 +1097,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
 
     result += "\nRenderizador Android: preparado";
     result += "\nÁudio OpenSL ES: preparado";
+    result += "\nControles virtuais: preparados";
     result += "\nCiclo de emulação: preparado";
 
     return env->NewStringUTF(result.c_str());
@@ -1128,10 +1122,10 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
 
     stopEmulation();
     closeAudio();
+    resetJoypad();
 
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
-
         gameLoaded = false;
         gameData.clear();
     }
@@ -1200,7 +1194,6 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     gameLoaded = true;
 
     retro_system_av_info avInfo = {};
-
     coreGetAVInfo(&avInfo);
 
     double fps = avInfo.timing.fps;
@@ -1213,14 +1206,10 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     std::string result = "Jogo aceito pelo núcleo.";
 
     result += "\nLargura: ";
-    result += std::to_string(
-        avInfo.geometry.base_width
-    );
+    result += std::to_string(avInfo.geometry.base_width);
 
     result += "\nAltura: ";
-    result += std::to_string(
-        avInfo.geometry.base_height
-    );
+    result += std::to_string(avInfo.geometry.base_height);
 
     result += "\nTaxa de quadros: ";
     result += std::to_string(fps);
@@ -1231,6 +1220,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     result += "\nÁudio OpenSL ES: ";
     result += audioStarted ? "iniciado" : "indisponível";
 
+    result += "\nControles virtuais: ativos";
     result += "\nCiclo de emulação: iniciado";
 
     return env->NewStringUTF(result.c_str());
