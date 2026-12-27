@@ -1,3 +1,4 @@
+
 cmake_minimum_required(VERSION 3.22.1)
 
 project(SPPL1)
@@ -30,7 +31,13 @@ find_library(
     log
 )
 
+find_library(
+    android-lib
+    android
+)
+
 target_link_libraries(
     sppl1
     ${log-lib}
+    ${android-lib}
 )
