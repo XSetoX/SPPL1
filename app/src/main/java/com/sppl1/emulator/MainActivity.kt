@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
 
     external fun nativeGetVersion(): String
     external fun nativeGetVideoGeometry(): IntArray
+    external fun nativeGetVideoDiagnostics(): IntArray
 
     external fun nativeSetDirectories(
         system: String,
@@ -94,7 +95,6 @@ class MainActivity : ComponentActivity() {
         pressed: Boolean
     )
 
-    // Estas duas funções serão implementadas no próximo arquivo C++.
     external fun nativeSetEmulationPaused(paused: Boolean)
     external fun nativeStopGame(): String
 
@@ -134,7 +134,8 @@ class MainActivity : ComponentActivity() {
                 setButton = ::nativeSetButtonState,
                 setPaused = ::nativeSetEmulationPaused,
                 stopGame = ::nativeStopGame,
-                getVideoGeometry = ::nativeGetVideoGeometry
+                getVideoGeometry = ::nativeGetVideoGeometry,
+                getVideoDiagnostics = ::nativeGetVideoDiagnostics
             )
         }
     }
@@ -160,8 +161,16 @@ private data class TreeItem(
 )
 
 private fun safeFileName(name: String): String {
-    return name.replace(Regex("[^a-zA-Z0-9._ -]"), "_")
-        .ifBlank { "arquivo" }
+    val cleaned = name
+        .replace("/", "_")
+        .replace("\\", "_")
+        .replace("\u0000", "_")
+        .trim()
+
+    return when (cleaned) {
+        "", ".", ".." -> "arquivo"
+        else -> cleaned
+    }
 }
 
 private fun copySelectedTree(
@@ -250,30 +259,106 @@ private fun copySelectedTree(
 private fun scanGames(directory: File): List<GameEntry> {
     val supported = setOf(
         "cue", "iso", "chd", "pbp", "img", "bin",
-        "mdf", "ccd", "m3u"
+        "mdf", "ccd", "m3u", "toc"
     )
 
     val allFiles = directory.walkTopDown()
         .filter { it.isFile }
         .toList()
 
-    val cueBases = allFiles
-        .filter { it.extension.lowercase(Locale.ROOT) == "cue" }
+    val referencedFiles = mutableSetOf<String>()
+
+    fun registerReference(parent: File?, reference: String) {
+        if (parent == null || reference.isBlank()) return
+
+        try {
+            val referenced = File(parent, reference).canonicalFile
+            referencedFiles.add(referenced.absolutePath)
+        } catch (_: Exception) {
+            // Ignora referências inválidas.
+        }
+    }
+
+    // Arquivos de faixa referenciados dentro de CUE.
+    allFiles
+        .filter { it.extension.equals("cue", ignoreCase = true) }
+        .forEach { cue ->
+            try {
+                cue.forEachLine { line ->
+                    val match = Regex(
+                        """(?i)^\s*FILE\s+"([^"]+)" """
+                    ).find(line)
+
+                    val reference = match?.groupValues?.getOrNull(1)
+
+                    if (reference != null) {
+                        registerReference(cue.parentFile, reference)
+                    } else {
+                        val unquoted = Regex(
+                            """(?i)^\s*FILE\s+(.+?)\s+(?:BINARY|MOTOROLA|WAVE|MP3|AIFF)\s*$"""
+                        ).find(line)
+
+                        unquoted?.groupValues?.getOrNull(1)?.let {
+                            registerReference(cue.parentFile, it.trim())
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // O CUE continua disponível na biblioteca.
+            }
+        }
+
+    // Arquivos de disco referenciados em listas M3U.
+    allFiles
+        .filter { it.extension.equals("m3u", ignoreCase = true) }
+        .forEach { playlist ->
+            try {
+                playlist.forEachLine { line ->
+                    val reference = line.trim()
+
+                    if (
+                        reference.isNotEmpty() &&
+                        !reference.startsWith("#")
+                    ) {
+                        registerReference(
+                            playlist.parentFile,
+                            reference
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                // A lista continua disponível na biblioteca.
+            }
+        }
+
+    val ccdBases = allFiles
+        .filter { it.extension.equals("ccd", ignoreCase = true) }
         .map {
-            it.parentFile?.absolutePath.orEmpty() +
-                "/" + it.nameWithoutExtension.lowercase(Locale.ROOT)
+            File(
+                it.parentFile,
+                it.nameWithoutExtension + ".img"
+            ).absoluteFile.normalize().path
         }
         .toSet()
 
     return allFiles
         .filter { file ->
             val extension = file.extension.lowercase(Locale.ROOT)
+            val canonicalPath = try {
+                file.canonicalPath
+            } catch (_: Exception) {
+                file.absolutePath
+            }
+
             if (extension !in supported) {
                 false
-            } else if (extension == "bin") {
-                val base = file.parentFile?.absolutePath.orEmpty() +
-                    "/" + file.nameWithoutExtension.lowercase(Locale.ROOT)
-                base !in cueBases
+            } else if (canonicalPath in referencedFiles) {
+                false
+            } else if (
+                extension == "img" &&
+                file.absoluteFile.normalize().path in ccdBases
+            ) {
+                false
             } else {
                 true
             }
@@ -413,11 +498,125 @@ private fun VideoSurface(
 }
 
 @Composable
+private fun VideoDiagnostics(
+    values: IntArray
+) {
+    val callbacks = values.getOrElse(0) { 0 }
+    val presented = values.getOrElse(1) { 0 }
+    val noSurface = values.getOrElse(2) { 0 }
+    val lockFailures = values.getOrElse(3) { 0 }
+    val postFailures = values.getOrElse(4) { 0 }
+    val invalidFrames = values.getOrElse(5) { 0 }
+    val pixelFormat = values.getOrElse(6) { 0 }
+    val pitch = values.getOrElse(7) { 0 }
+    val geometryResult = values.getOrElse(8) { 0 }
+    val bufferWidth = values.getOrElse(9) { 0 }
+    val bufferHeight = values.getOrElse(10) { 0 }
+    val stride = values.getOrElse(11) { 0 }
+
+    val formatName = when (pixelFormat) {
+        0 -> "0RGB1555"
+        1 -> "XRGB8888"
+        2 -> "RGB565"
+        else -> "Desconhecido ($pixelFormat)"
+    }
+
+    val summary = when {
+        callbacks == 0 ->
+            "O núcleo ainda não enviou quadros de vídeo."
+
+        presented > 0 ->
+            "O Android recebeu e apresentou quadros."
+
+        noSurface > 0 ->
+            "O núcleo enviou quadros, mas não havia superfície conectada."
+
+        lockFailures > 0 ->
+            "Falha ao bloquear o buffer de vídeo do Android."
+
+        postFailures > 0 ->
+            "Falha ao apresentar os quadros na tela."
+
+        invalidFrames > 0 ->
+            "O núcleo enviou quadros nulos ou inválidos."
+
+        else ->
+            "O núcleo enviou callbacks, mas nenhum quadro foi confirmado na tela."
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Panel, RoundedCornerShape(18.dp))
+            .padding(16.dp)
+    ) {
+        Text(
+            "Diagnóstico de vídeo",
+            color = White,
+            fontSize = 20.sp
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Text(
+            summary,
+            color = if (presented > 0) Color(0xFF70E0A0) else Color(0xFFFFC46B),
+            fontSize = 13.sp
+        )
+
+        Spacer(Modifier.height(14.dp))
+
+        val rows = listOf(
+            "Callbacks recebidos" to callbacks,
+            "Quadros apresentados" to presented,
+            "Callbacks sem superfície" to noSurface,
+            "Falhas de bloqueio" to lockFailures,
+            "Falhas de apresentação" to postFailures,
+            "Quadros inválidos" to invalidFrames,
+            "Formato de pixel" to formatName,
+            "Pitch (bytes)" to pitch.toString(),
+            "Resultado geometry" to geometryResult.toString(),
+            "Buffer de vídeo" to "${bufferWidth} × ${bufferHeight}",
+            "Stride (pixels)" to stride.toString()
+        )
+
+        rows.forEach { (label, value) ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    label,
+                    color = Color.LightGray,
+                    fontSize = 12.sp
+                )
+                Text(
+                    value.toString(),
+                    color = White,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        Text(
+            "Os contadores são fornecidos pelo motor nativo.",
+            color = Color.Gray,
+            fontSize = 11.sp
+        )
+    }
+}
+
+@Composable
 private fun DisplaySettings(
     ratio: String,
     onRatioChange: (String) -> Unit,
     width: Int,
-    height: Int
+    height: Int,
+    diagnostics: IntArray
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -483,6 +682,10 @@ private fun DisplaySettings(
             fontSize = 12.sp
         )
     }
+
+    Spacer(Modifier.height(16.dp))
+
+    VideoDiagnostics(diagnostics)
 }
 
 @Composable
@@ -512,7 +715,8 @@ private fun SPPL1App(
     setButton: (Int, Boolean) -> Unit,
     setPaused: (Boolean) -> Unit,
     stopGame: () -> String,
-    getVideoGeometry: () -> IntArray
+    getVideoGeometry: () -> IntArray,
+    getVideoDiagnostics: () -> IntArray
 ) {
     val context = LocalContext.current
 
@@ -548,6 +752,9 @@ private fun SPPL1App(
 
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
+    var videoDiagnostics by remember {
+        mutableStateOf(IntArray(12))
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -557,9 +764,15 @@ private fun SPPL1App(
                     videoWidth = dimensions[0]
                     videoHeight = dimensions[1]
                 }
+
+                val diagnostics = getVideoDiagnostics()
+                if (diagnostics.size >= 12) {
+                    videoDiagnostics = diagnostics
+                }
             } catch (_: Exception) {
                 // Nova tentativa no próximo ciclo.
             }
+
             delay(250)
         }
     }
@@ -615,15 +828,19 @@ private fun SPPL1App(
     fun exitGameplay() {
         setPaused(false)
         stopGame()
+
         for (button in 0..15) {
             setButton(button, false)
         }
+
         setSurface(null)
         paused = false
         gameplay = false
         selectedGame = null
+
         activity.requestedOrientation =
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
         activity.window.decorView.systemUiVisibility = 0
     }
 
@@ -648,6 +865,7 @@ private fun SPPL1App(
                     selectedGame = game
                     paused = false
                     gameplay = true
+
                     activity.requestedOrientation =
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 }
@@ -700,10 +918,60 @@ private fun SPPL1App(
                             .fillMaxWidth(),
                         contentAlignment = Alignment.Center
                     ) {
-                        VideoSurface(
-                            setSurface = setSurface,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        if (ratio == "Esticar") {
+                            VideoSurface(
+                                setSurface = setSurface,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            BoxWithConstraints(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val desiredRatio = when (ratio) {
+                                    "4:3" -> 4f / 3f
+                                    "16:9" -> 16f / 9f
+                                    "16:10" -> 16f / 10f
+                                    "Original" -> {
+                                        if (videoWidth > 0 && videoHeight > 0) {
+                                            videoWidth.toFloat() / videoHeight.toFloat()
+                                        } else {
+                                            4f / 3f
+                                        }
+                                    }
+                                    else -> 4f / 3f
+                                }
+
+                                val availableWidth = maxWidth
+                                val availableHeight = maxHeight
+
+                                val availableRatio =
+                                    if (availableHeight.value > 0f) {
+                                        availableWidth.value / availableHeight.value
+                                    } else {
+                                        desiredRatio
+                                    }
+
+                                val targetWidth: androidx.compose.ui.unit.Dp
+                                val targetHeight: androidx.compose.ui.unit.Dp
+
+                                if (availableRatio > desiredRatio) {
+                                    targetHeight = availableHeight
+                                    targetWidth = availableHeight * desiredRatio
+                                } else {
+                                    targetWidth = availableWidth
+                                    targetHeight = availableWidth / desiredRatio
+                                }
+
+                                VideoSurface(
+                                    setSurface = setSurface,
+                                    modifier = Modifier.size(
+                                        width = targetWidth,
+                                        height = targetHeight
+                                    )
+                                )
+                            }
+                        }
                     }
 
                     GameplayControls(setButton)
@@ -1059,7 +1327,8 @@ private fun SPPL1App(
                                     .apply()
                             },
                             width = videoWidth,
-                            height = videoHeight
+                            height = videoHeight,
+                            diagnostics = videoDiagnostics
                         )
                     }
 
