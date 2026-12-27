@@ -1,5 +1,5 @@
 package com.sppl1.emulator
-
+import androidx.compose.foundation.lazy.items
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
