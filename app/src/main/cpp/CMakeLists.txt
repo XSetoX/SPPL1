@@ -36,8 +36,14 @@ find_library(
     android
 )
 
+find_library(
+    opensles-lib
+    OpenSLES
+)
+
 target_link_libraries(
     sppl1
     ${log-lib}
     ${android-lib}
+    ${opensles-lib}
 )
