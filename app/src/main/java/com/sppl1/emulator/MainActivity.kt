@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -14,15 +15,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -32,6 +34,27 @@ private val Background = Color(0xFF090B16)
 private val Panel = Color(0xFF171B2B)
 private val Purple = Color(0xFF7957FF)
 private val White = Color(0xFFF4F4FF)
+private val ButtonColor = Color(0xFF292F49)
+private val ActiveColor = Color(0xFF7957FF)
+
+private object Pad {
+    const val B = 0
+    const val Y = 1
+    const val SELECT = 2
+    const val START = 3
+    const val UP = 4
+    const val DOWN = 5
+    const val LEFT = 6
+    const val RIGHT = 7
+    const val A = 8
+    const val X = 9
+    const val L = 10
+    const val R = 11
+    const val L2 = 12
+    const val R2 = 13
+    const val L3 = 14
+    const val R3 = 15
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -54,6 +77,11 @@ class MainActivity : ComponentActivity() {
     external fun nativeLoadCore(path: String): String
 
     external fun nativeLoadGame(path: String): String
+
+    external fun nativeSetButtonState(
+        button: Int,
+        pressed: Boolean
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -95,14 +123,167 @@ class MainActivity : ComponentActivity() {
                 engineVersion = engineVersion,
                 coreStatus = coreStatus,
                 loadGame = ::nativeLoadGame,
-                setSurface = ::nativeSetSurface
+                setSurface = ::nativeSetSurface,
+                setButton = ::nativeSetButtonState
             )
         }
     }
 
     override fun onDestroy() {
+        for (button in 0..15) {
+            nativeSetButtonState(button, false)
+        }
+
         nativeSetSurface(null)
         super.onDestroy()
+    }
+}
+
+@Composable
+fun VirtualButton(
+    label: String,
+    buttonId: Int,
+    setButton: (Int, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    size: Int = 58
+) {
+    var pressed by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .size(size.dp)
+            .background(
+                if (pressed) ActiveColor else ButtonColor,
+                CircleShape
+            )
+            .pointerInteropFilter { event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN,
+                    MotionEvent.ACTION_POINTER_DOWN -> {
+                        if (!pressed) {
+                            pressed = true
+                            setButton(buttonId, true)
+                        }
+                        true
+                    }
+
+                    MotionEvent.ACTION_UP,
+                    MotionEvent.ACTION_POINTER_UP,
+                    MotionEvent.ACTION_CANCEL -> {
+                        if (pressed) {
+                            pressed = false
+                            setButton(buttonId, false)
+                        }
+                        true
+                    }
+
+                    else -> true
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = White,
+            fontSize = 17.sp
+        )
+    }
+}
+
+@Composable
+fun VirtualControls(
+    setButton: (Int, Boolean) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Panel,
+                RoundedCornerShape(18.dp)
+            )
+            .padding(12.dp)
+    ) {
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VirtualButton("L1", Pad.L, setButton, size = 48)
+                VirtualButton("L2", Pad.L2, setButton, size = 48)
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VirtualButton("R2", Pad.R2, setButton, size = 48)
+                VirtualButton("R1", Pad.R, setButton, size = 48)
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                VirtualButton("↑", Pad.UP, setButton, size = 54)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    VirtualButton("←", Pad.LEFT, setButton, size = 54)
+
+                    Spacer(Modifier.width(4.dp))
+
+                    VirtualButton("↓", Pad.DOWN, setButton, size = 54)
+
+                    Spacer(Modifier.width(4.dp))
+
+                    VirtualButton("→", Pad.RIGHT, setButton, size = 54)
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    VirtualButton("△", Pad.X, setButton, size = 52)
+                    VirtualButton("○", Pad.B, setButton, size = 52)
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    VirtualButton("□", Pad.Y, setButton, size = 52)
+                    VirtualButton("✕", Pad.A, setButton, size = 52)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            VirtualButton("SELECT", Pad.SELECT, setButton, size = 54)
+
+            Spacer(Modifier.width(28.dp))
+
+            VirtualButton("START", Pad.START, setButton, size = 54)
+        }
     }
 }
 
@@ -111,7 +292,8 @@ fun SPPL1App(
     engineVersion: String,
     coreStatus: String,
     loadGame: (String) -> String,
-    setSurface: (Surface?) -> String
+    setSurface: (Surface?) -> String,
+    setButton: (Int, Boolean) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -300,9 +482,7 @@ fun SPPL1App(
                     fontSize = 11.sp
                 )
 
-                Spacer(
-                    modifier = Modifier.height(20.dp)
-                )
+                Spacer(Modifier.height(20.dp))
 
                 when (selectedTab) {
 
@@ -313,9 +493,7 @@ fun SPPL1App(
                             fontSize = 18.sp
                         )
 
-                        Spacer(
-                            modifier = Modifier.height(8.dp)
-                        )
+                        Spacer(Modifier.height(8.dp))
 
                         AndroidView(
                             factory = { viewContext ->
@@ -357,9 +535,11 @@ fun SPPL1App(
                                 .height(200.dp)
                         )
 
-                        Spacer(
-                            modifier = Modifier.height(18.dp)
-                        )
+                        Spacer(Modifier.height(12.dp))
+
+                        VirtualControls(setButton)
+
+                        Spacer(Modifier.height(18.dp))
 
                         Text(
                             "Minha biblioteca",
@@ -367,9 +547,7 @@ fun SPPL1App(
                             fontSize = 22.sp
                         )
 
-                        Spacer(
-                            modifier = Modifier.height(16.dp)
-                        )
+                        Spacer(Modifier.height(16.dp))
 
                         Button(
                             onClick = {
@@ -383,17 +561,13 @@ fun SPPL1App(
                                 contentDescription = null
                             )
 
-                            Spacer(
-                                modifier = Modifier.width(8.dp)
-                            )
+                            Spacer(Modifier.width(8.dp))
 
                             Text("Adicionar jogo")
                         }
 
                         if (importStatus.isNotEmpty()) {
-                            Spacer(
-                                modifier = Modifier.height(8.dp)
-                            )
+                            Spacer(Modifier.height(8.dp))
 
                             Text(
                                 importStatus,
@@ -401,9 +575,7 @@ fun SPPL1App(
                             )
                         }
 
-                        Spacer(
-                            modifier = Modifier.height(12.dp)
-                        )
+                        Spacer(Modifier.height(12.dp))
 
                         Card(
                             colors = CardDefaults.cardColors(
@@ -420,9 +592,7 @@ fun SPPL1App(
                                     fontSize = 16.sp
                                 )
 
-                                Spacer(
-                                    modifier = Modifier.height(6.dp)
-                                )
+                                Spacer(Modifier.height(6.dp))
 
                                 Text(
                                     if (loadingGame) {
@@ -436,9 +606,7 @@ fun SPPL1App(
                             }
                         }
 
-                        Spacer(
-                            modifier = Modifier.height(18.dp)
-                        )
+                        Spacer(Modifier.height(18.dp))
 
                         if (games.isEmpty()) {
 
@@ -480,14 +648,11 @@ fun SPPL1App(
                                                 fontSize = 12.sp
                                             )
 
-                                            Spacer(
-                                                modifier = Modifier.height(12.dp)
-                                            )
+                                            Spacer(Modifier.height(12.dp))
 
                                             Button(
                                                 onClick = {
                                                     loadingGame = true
-
                                                     gameStatus =
                                                         "Preparando carregamento..."
 
@@ -514,9 +679,7 @@ fun SPPL1App(
                                                     contentDescription = null
                                                 )
 
-                                                Spacer(
-                                                    modifier = Modifier.width(8.dp)
-                                                )
+                                                Spacer(Modifier.width(8.dp))
 
                                                 Text("Carregar jogo")
                                             }
@@ -568,9 +731,7 @@ fun PlaceholderPage(
             fontSize = 21.sp
         )
 
-        Spacer(
-            modifier = Modifier.height(12.dp)
-        )
+        Spacer(Modifier.height(12.dp))
 
         Text(
             description,
