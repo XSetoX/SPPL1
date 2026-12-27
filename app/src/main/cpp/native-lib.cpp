@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <algorithm>
+#include <condition_variable>
 
 #include <android/log.h>
 #include <android/native_window.h>
@@ -107,6 +108,12 @@ static size_t audioNextBuffer = 0;
 static std::mutex audioMutex;
 static std::atomic<bool> audioReady(false);
 
+// Controle de callbacks em andamento.
+static std::mutex audioCallbackMutex;
+static std::condition_variable audioCallbackCondition;
+static bool audioClosing = true;
+static size_t audioCallbacksActive = 0;
+
 static void pushAudioSamples(
     const int16_t* samples,
     size_t count
@@ -186,8 +193,14 @@ static void audioQueueCallback(
     (void)queue;
     (void)context;
 
-    if (!audioReady.load()) {
-        return;
+    {
+        std::lock_guard<std::mutex> lock(audioCallbackMutex);
+
+        if (audioClosing || !audioReady.load()) {
+            return;
+        }
+
+        ++audioCallbacksActive;
     }
 
     size_t index = audioNextBuffer;
@@ -196,10 +209,28 @@ static void audioQueueCallback(
         (audioNextBuffer + 1) % AUDIO_QUEUE_BUFFERS;
 
     fillAudioBuffer(index);
+
+    {
+        std::lock_guard<std::mutex> lock(audioCallbackMutex);
+
+        if (audioCallbacksActive > 0) {
+            --audioCallbacksActive;
+        }
+
+        if (audioCallbacksActive == 0) {
+            audioCallbackCondition.notify_all();
+        }
+    }
 }
 
 static void closeAudio() {
-    audioReady.store(false);
+    // Bloqueia novas callbacks antes de encerrar o player.
+    {
+        std::lock_guard<std::mutex> lock(audioCallbackMutex);
+
+        audioClosing = true;
+        audioReady.store(false);
+    }
 
     if (audioPlayInterface) {
         (*audioPlayInterface)->SetPlayState(
@@ -209,11 +240,24 @@ static void closeAudio() {
     }
 
     if (audioBufferQueue) {
-        (*audioBufferQueue)->Clear(audioBufferQueue);
         (*audioBufferQueue)->RegisterCallback(
             audioBufferQueue,
             nullptr,
             nullptr
+        );
+
+        (*audioBufferQueue)->Clear(audioBufferQueue);
+    }
+
+    // Aguarda todas as callbacks que já estavam executando.
+    {
+        std::unique_lock<std::mutex> lock(audioCallbackMutex);
+
+        audioCallbackCondition.wait(
+            lock,
+            [] {
+                return audioCallbacksActive == 0;
+            }
         );
     }
 
@@ -422,10 +466,17 @@ static bool initializeAudio(double sampleRate) {
 
     audioNextBuffer = 0;
 
-    audioReady.store(true);
-
+    // Prepara os buffers antes de iniciar a reprodução.
     for (size_t i = 0; i < AUDIO_QUEUE_BUFFERS; ++i) {
         fillAudioBuffer(i);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(audioCallbackMutex);
+
+        audioCallbacksActive = 0;
+        audioClosing = false;
+        audioReady.store(true);
     }
 
     result = (*audioPlayInterface)->SetPlayState(
@@ -815,7 +866,7 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
     jobject
 ) {
     return env->NewStringUTF(
-        "SPPL1 Native Engine 0.9 - OpenSL ES Audio"
+        "SPPL1 Native Engine 1.0 - Audio Callback Sync"
     );
 }
 
