@@ -2,7 +2,8 @@
 package com.sppl1.emulator
 
 import android.os.Bundle
-import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -43,6 +44,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val engineVersion = nativeGetVersion()
+
         val coreStatus = nativeLoadCore(
             applicationInfo.nativeLibraryDir + "/libretro.so"
         )
@@ -54,12 +56,31 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun SPPL1App(engineVersion: String, coreStatus: String) {
+fun SPPL1App(
+    engineVersion: String,
+    coreStatus: String
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var games by remember { mutableStateOf(listOf<File>()) }
-    var importStatus by remember { mutableStateOf("") }
-    var importing by remember { mutableStateOf(false) }
+
+    val mainHandler = remember {
+        Handler(Looper.getMainLooper())
+    }
+
+    var selectedTab by remember {
+        mutableIntStateOf(0)
+    }
+
+    var games by remember {
+        mutableStateOf(listOf<File>())
+    }
+
+    var importStatus by remember {
+        mutableStateOf("")
+    }
+
+    var importing by remember {
+        mutableStateOf(false)
+    }
 
     val gamesDirectory = remember {
         File(context.filesDir, "games").apply {
@@ -77,6 +98,7 @@ fun SPPL1App(engineVersion: String, coreStatus: String) {
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
+
         if (uri != null) {
             importing = true
             importStatus = "Importando jogo..."
@@ -94,10 +116,12 @@ fun SPPL1App(engineVersion: String, coreStatus: String) {
                         null,
                         null
                     )?.use { cursor ->
+
                         if (cursor.moveToFirst()) {
                             val index = cursor.getColumnIndex(
                                 OpenableColumns.DISPLAY_NAME
                             )
+
                             if (index >= 0) {
                                 fileName = cursor.getString(index)
                                     ?: fileName
@@ -105,8 +129,10 @@ fun SPPL1App(engineVersion: String, coreStatus: String) {
                         }
                     }
 
-                    fileName = fileName
-                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    fileName = fileName.replace(
+                        Regex("[^a-zA-Z0-9._-]"),
+                        "_"
+                    )
 
                     val destination = File(
                         gamesDirectory,
@@ -117,9 +143,11 @@ fun SPPL1App(engineVersion: String, coreStatus: String) {
                         destination.outputStream().use { output ->
                             input.copyTo(output)
                         }
-                    } ?: throw Exception("Não foi possível abrir o arquivo.")
+                    } ?: throw Exception(
+                        "Não foi possível abrir o arquivo."
+                    )
 
-                    runOnUiThread {
+                    mainHandler.post {
                         games = gamesDirectory.listFiles()
                             ?.filter { it.isFile }
                             ?.sortedBy { it.name.lowercase() }
@@ -128,9 +156,13 @@ fun SPPL1App(engineVersion: String, coreStatus: String) {
                         importStatus = "Jogo importado com sucesso!"
                         importing = false
                     }
+
                 } catch (error: Exception) {
-                    runOnUiThread {
-                        importStatus = "Erro ao importar: ${error.message}"
+
+                    mainHandler.post {
+                        importStatus =
+                            "Erro ao importar: ${error.message}"
+
                         importing = false
                     }
                 }
@@ -145,10 +177,15 @@ fun SPPL1App(engineVersion: String, coreStatus: String) {
             surface = Panel
         )
     ) {
+
         Scaffold(
             containerColor = Background,
+
             bottomBar = {
-                NavigationBar(containerColor = Panel) {
+                NavigationBar(
+                    containerColor = Panel
+                ) {
+
                     val navigationItems = listOf(
                         "Jogos" to Icons.Default.SportsEsports,
                         "Online" to Icons.Default.Public,
@@ -157,25 +194,43 @@ fun SPPL1App(engineVersion: String, coreStatus: String) {
                     )
 
                     navigationItems.forEachIndexed { index, item ->
+
                         NavigationBarItem(
                             selected = selectedTab == index,
-                            onClick = { selectedTab = index },
-                            icon = {
-                                Icon(item.second, contentDescription = item.first)
+
+                            onClick = {
+                                selectedTab = index
                             },
-                            label = { Text(item.first) }
+
+                            icon = {
+                                Icon(
+                                    item.second,
+                                    contentDescription = item.first
+                                )
+                            },
+
+                            label = {
+                                Text(item.first)
+                            }
                         )
                     }
                 }
             }
+
         ) { padding ->
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
                     .padding(20.dp)
             ) {
-                Text("SPPL1", color = White, fontSize = 30.sp)
+
+                Text(
+                    "SPPL1",
+                    color = White,
+                    fontSize = 30.sp
+                )
 
                 Text(
                     "PLAYSTATION EMULATOR",
@@ -195,67 +250,102 @@ fun SPPL1App(engineVersion: String, coreStatus: String) {
                     fontSize = 11.sp
                 )
 
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(
+                    modifier = Modifier.height(28.dp)
+                )
 
                 when (selectedTab) {
+
                     0 -> {
+
                         Text(
                             "Minha biblioteca",
                             color = White,
                             fontSize = 22.sp
                         )
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(
+                            modifier = Modifier.height(16.dp)
+                        )
 
                         Button(
                             onClick = {
                                 filePicker.launch(arrayOf("*/*"))
                             },
+
                             enabled = !importing,
+
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = null
+                            )
+
+                            Spacer(
+                                modifier = Modifier.width(8.dp)
+                            )
+
                             Text("Adicionar jogo")
                         }
 
                         if (importing || importStatus.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Spacer(
+                                modifier = Modifier.height(10.dp)
+                            )
+
                             Text(
                                 importStatus,
                                 color = Color.LightGray
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(20.dp))
+                        Spacer(
+                            modifier = Modifier.height(20.dp)
+                        )
 
                         if (games.isEmpty()) {
+
                             Text(
                                 "Sua biblioteca está vazia.",
                                 color = Color.LightGray
                             )
+
                             Text(
                                 "Adicione um jogo de PlayStation para começar.",
                                 color = Color.Gray
                             )
+
                         } else {
+
                             LazyColumn {
-                                items(games, key = { it.absolutePath }) { game ->
+
+                                items(
+                                    games,
+                                    key = { it.absolutePath }
+                                ) { game ->
+
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(vertical = 5.dp),
+
                                         colors = CardDefaults.cardColors(
                                             containerColor = Panel
                                         )
                                     ) {
+
                                         Column(
                                             modifier = Modifier.padding(16.dp)
                                         ) {
+
                                             Text(
                                                 game.name,
                                                 color = White
                                             )
+
                                             Text(
                                                 "Importado • ${
                                                     String.format(
@@ -263,6 +353,7 @@ fun SPPL1App(engineVersion: String, coreStatus: String) {
                                                         game.length() / 1048576.0
                                                     )
                                                 }",
+
                                                 color = Color.LightGray,
                                                 fontSize = 12.sp
                                             )
@@ -294,15 +385,34 @@ fun SPPL1App(engineVersion: String, coreStatus: String) {
 }
 
 @Composable
-fun PlaceholderPage(title: String, description: String) {
+fun PlaceholderPage(
+    title: String,
+    description: String
+) {
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Panel, RoundedCornerShape(16.dp))
+            .background(
+                Panel,
+                RoundedCornerShape(16.dp)
+            )
             .padding(20.dp)
     ) {
-        Text(title, color = White, fontSize = 21.sp)
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(description, color = Color.LightGray)
+
+        Text(
+            title,
+            color = White,
+            fontSize = 21.sp
+        )
+
+        Spacer(
+            modifier = Modifier.height(12.dp)
+        )
+
+        Text(
+            description,
+            color = Color.LightGray
+        )
     }
 }
