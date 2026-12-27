@@ -3,6 +3,7 @@
 #include <string>
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 #include <cstdarg>
 #include <vector>
 #include <array>
@@ -26,7 +27,6 @@
 #include <libretro.h>
 
 #define LOG_TAG "SPPL1-Core"
-
 #define AUDIO_BUFFER_FRAMES 2048
 #define AUDIO_QUEUE_BUFFERS 3
 #define AUDIO_RING_SAMPLES 65536
@@ -45,6 +45,10 @@ using retro_load_game_fn = bool (*)(const retro_game_info*);
 using retro_unload_game_fn = void (*)();
 using retro_run_fn = void (*)();
 using retro_get_system_av_info_fn = void (*)(retro_system_av_info*);
+
+// --------------------------------------------------
+// ESTADO GLOBAL DO NÚCLEO
+// --------------------------------------------------
 
 static void* coreHandle = nullptr;
 static bool coreInitialized = false;
@@ -76,17 +80,34 @@ static ANativeWindow* videoWindow = nullptr;
 static std::mutex videoMutex;
 
 static std::atomic<bool> emulationRunning(false);
+static std::atomic<bool> emulationPaused(false);
 static std::thread emulationThread;
 
 static retro_pixel_format currentPixelFormat =
     RETRO_PIXEL_FORMAT_0RGB1555;
 
 // --------------------------------------------------
-// DETECÇÃO DA RESOLUÇÃO DO VÍDEO
+// DIAGNÓSTICO DE VÍDEO
 // --------------------------------------------------
+
+static std::atomic<uint64_t> videoCallbacks(0);
+static std::atomic<uint64_t> videoNullFrames(0);
+static std::atomic<uint64_t> videoWithoutSurface(0);
+static std::atomic<uint64_t> videoLockFailures(0);
+static std::atomic<uint64_t> videoPostFailures(0);
+static std::atomic<uint64_t> videoPresentedFrames(0);
 
 static std::atomic<unsigned> videoWidth(0);
 static std::atomic<unsigned> videoHeight(0);
+static std::atomic<unsigned> videoLastPitch(0);
+static std::atomic<int> videoLastFormat(0);
+static std::atomic<int> videoLastGeometryResult(0);
+static std::atomic<int> videoLastBufferWidth(0);
+static std::atomic<int> videoLastBufferHeight(0);
+static std::atomic<int> videoLastStride(0);
+
+static int configuredWindowWidth = 0;
+static int configuredWindowHeight = 0;
 
 static void updateVideoGeometry(
     unsigned width,
@@ -103,6 +124,26 @@ static void updateVideoGeometry(
 static void resetVideoGeometry() {
     videoWidth.store(0);
     videoHeight.store(0);
+    videoLastPitch.store(0);
+}
+
+static void resetVideoDiagnostics() {
+    videoCallbacks.store(0);
+    videoNullFrames.store(0);
+    videoWithoutSurface.store(0);
+    videoLockFailures.store(0);
+    videoPostFailures.store(0);
+    videoPresentedFrames.store(0);
+
+    videoLastPitch.store(0);
+    videoLastFormat.store(
+        static_cast<int>(currentPixelFormat)
+    );
+
+    videoLastGeometryResult.store(0);
+    videoLastBufferWidth.store(0);
+    videoLastBufferHeight.store(0);
+    videoLastStride.store(0);
 }
 
 // --------------------------------------------------
@@ -138,7 +179,6 @@ static std::array<int16_t, AUDIO_RING_SAMPLES> audioRing = {};
 static size_t audioReadPosition = 0;
 static size_t audioWritePosition = 0;
 static size_t audioSamplesAvailable = 0;
-
 static size_t audioNextBuffer = 0;
 
 static std::mutex audioMutex;
@@ -163,7 +203,6 @@ static void pushAudioSamples(
         if (audioSamplesAvailable >= AUDIO_RING_SAMPLES) {
             audioReadPosition =
                 (audioReadPosition + 1) % AUDIO_RING_SAMPLES;
-
             --audioSamplesAvailable;
         }
 
@@ -182,25 +221,24 @@ static void fillAudioBuffer(size_t index) {
     }
 
     auto& buffer = audioBuffers[index];
-
     buffer.fill(0);
 
     {
         std::lock_guard<std::mutex> lock(audioMutex);
 
-        size_t samplesToCopy = std::min(
+        size_t count = std::min(
             buffer.size(),
             audioSamplesAvailable
         );
 
-        for (size_t i = 0; i < samplesToCopy; ++i) {
+        for (size_t i = 0; i < count; ++i) {
             buffer[i] = audioRing[audioReadPosition];
 
             audioReadPosition =
                 (audioReadPosition + 1) % AUDIO_RING_SAMPLES;
         }
 
-        audioSamplesAvailable -= samplesToCopy;
+        audioSamplesAvailable -= count;
     }
 
     SLresult result = (*audioBufferQueue)->Enqueue(
@@ -261,7 +299,6 @@ static void audioQueueCallback(
 static void closeAudio() {
     {
         std::lock_guard<std::mutex> lock(audioCallbackMutex);
-
         audioClosing = true;
         audioReady.store(false);
     }
@@ -303,9 +340,7 @@ static void closeAudio() {
     audioBufferQueue = nullptr;
 
     if (audioOutputMixObject) {
-        (*audioOutputMixObject)->Destroy(
-            audioOutputMixObject
-        );
+        (*audioOutputMixObject)->Destroy(audioOutputMixObject);
     }
 
     audioOutputMixObject = nullptr;
@@ -499,7 +534,6 @@ static bool initializeAudio(double sampleRate) {
 
     {
         std::lock_guard<std::mutex> lock(audioCallbackMutex);
-
         audioCallbacksActive = 0;
         audioClosing = false;
         audioReady.store(true);
@@ -531,9 +565,15 @@ static bool initializeAudio(double sampleRate) {
 
 static void stopEmulation() {
     emulationRunning.store(false);
+    emulationPaused.store(false);
 
     if (emulationThread.joinable()) {
-        emulationThread.join();
+        if (emulationThread.get_id() ==
+            std::this_thread::get_id()) {
+            emulationThread.detach();
+        } else {
+            emulationThread.join();
+        }
     }
 }
 
@@ -548,6 +588,7 @@ static void startEmulation(double fps) {
         fps = 60.0;
     }
 
+    emulationPaused.store(false);
     emulationRunning.store(true);
 
     emulationThread = std::thread([fps]() {
@@ -561,11 +602,19 @@ static void startEmulation(double fps) {
         auto nextFrame = Clock::now();
 
         while (emulationRunning.load()) {
-            if (coreRun && gameLoaded) {
-                coreRun();
-            } else {
+            if (emulationPaused.load()) {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(5)
+                );
+                nextFrame = Clock::now();
+                continue;
+            }
+
+            if (!coreRun || !gameLoaded) {
                 break;
             }
+
+            coreRun();
 
             nextFrame += frameDuration;
 
@@ -577,6 +626,8 @@ static void startEmulation(double fps) {
                 nextFrame = now;
             }
         }
+
+        emulationRunning.store(false);
     });
 }
 
@@ -620,7 +671,6 @@ static bool environmentCallback(
             if (data) {
                 auto* callback =
                     static_cast<retro_log_callback*>(data);
-
                 callback->log = coreLog;
                 return true;
             }
@@ -667,6 +717,9 @@ static bool environmentCallback(
                     format == RETRO_PIXEL_FORMAT_XRGB8888) {
 
                     currentPixelFormat = format;
+                    videoLastFormat.store(
+                        static_cast<int>(format)
+                    );
                     return true;
                 }
             }
@@ -678,7 +731,48 @@ static bool environmentCallback(
 }
 
 // --------------------------------------------------
-// VÍDEO
+// CONVERSÃO DE PIXELS
+// --------------------------------------------------
+
+static void convertPixel(
+    const uint8_t* source,
+    uint8_t* destination
+) {
+    uint8_t red = 0;
+    uint8_t green = 0;
+    uint8_t blue = 0;
+
+    if (currentPixelFormat == RETRO_PIXEL_FORMAT_XRGB8888) {
+        uint32_t pixel = 0;
+        std::memcpy(&pixel, source, sizeof(pixel));
+
+        red = (pixel >> 16) & 0xFF;
+        green = (pixel >> 8) & 0xFF;
+        blue = pixel & 0xFF;
+
+    } else {
+        uint16_t pixel = 0;
+        std::memcpy(&pixel, source, sizeof(pixel));
+
+        if (currentPixelFormat == RETRO_PIXEL_FORMAT_RGB565) {
+            red = ((pixel >> 11) & 0x1F) * 255 / 31;
+            green = ((pixel >> 5) & 0x3F) * 255 / 63;
+            blue = (pixel & 0x1F) * 255 / 31;
+        } else {
+            red = ((pixel >> 10) & 0x1F) * 255 / 31;
+            green = ((pixel >> 5) & 0x1F) * 255 / 31;
+            blue = (pixel & 0x1F) * 255 / 31;
+        }
+    }
+
+    destination[0] = red;
+    destination[1] = green;
+    destination[2] = blue;
+    destination[3] = 255;
+}
+
+// --------------------------------------------------
+// CALLBACK DE VÍDEO
 // --------------------------------------------------
 
 static void videoCallback(
@@ -687,36 +781,86 @@ static void videoCallback(
     unsigned height,
     size_t pitch
 ) {
+    videoCallbacks.fetch_add(1);
+
     if (!data || width == 0 || height == 0) {
+        videoNullFrames.fetch_add(1);
         return;
     }
 
-    // Atualiza a resolução real recebida do núcleo.
-    // Isso também funciona quando a resolução muda durante o jogo.
+    if (width > 8192 || height > 8192) {
+        videoNullFrames.fetch_add(1);
+        return;
+    }
+
     updateVideoGeometry(width, height);
+    videoLastPitch.store(
+        static_cast<unsigned>(
+            std::min(pitch, static_cast<size_t>(UINT32_MAX))
+        )
+    );
+    videoLastFormat.store(
+        static_cast<int>(currentPixelFormat)
+    );
+
+    size_t bytesPerPixel =
+        currentPixelFormat == RETRO_PIXEL_FORMAT_XRGB8888
+            ? 4 : 2;
+
+    if (pitch < static_cast<size_t>(width) * bytesPerPixel) {
+        videoNullFrames.fetch_add(1);
+        return;
+    }
 
     std::lock_guard<std::mutex> lock(videoMutex);
 
     if (!videoWindow) {
+        videoWithoutSurface.fetch_add(1);
         return;
     }
 
-    ANativeWindow_setBuffersGeometry(
-        videoWindow,
-        static_cast<int32_t>(width),
-        static_cast<int32_t>(height),
-        WINDOW_FORMAT_RGBA_8888
-    );
+    if (configuredWindowWidth != static_cast<int>(width) ||
+        configuredWindowHeight != static_cast<int>(height)) {
+
+        int result = ANativeWindow_setBuffersGeometry(
+            videoWindow,
+            static_cast<int32_t>(width),
+            static_cast<int32_t>(height),
+            WINDOW_FORMAT_RGBA_8888
+        );
+
+        videoLastGeometryResult.store(result);
+
+        if (result != 0) {
+            __android_log_print(
+                ANDROID_LOG_ERROR,
+                LOG_TAG,
+                "Falha setBuffersGeometry: %d",
+                result
+            );
+            return;
+        }
+
+        configuredWindowWidth = static_cast<int>(width);
+        configuredWindowHeight = static_cast<int>(height);
+    }
 
     ANativeWindow_Buffer buffer = {};
 
-    if (ANativeWindow_lock(
+    int lockResult = ANativeWindow_lock(
         videoWindow,
         &buffer,
         nullptr
-    ) != 0) {
+    );
+
+    if (lockResult != 0) {
+        videoLockFailures.fetch_add(1);
         return;
     }
+
+    videoLastBufferWidth.store(buffer.width);
+    videoLastBufferHeight.store(buffer.height);
+    videoLastStride.store(buffer.stride);
 
     const uint8_t* source =
         static_cast<const uint8_t*>(data);
@@ -724,57 +868,47 @@ static void videoCallback(
     uint8_t* destination =
         static_cast<uint8_t*>(buffer.bits);
 
-    for (unsigned y = 0; y < height; ++y) {
+    if (!destination || buffer.stride <= 0 ||
+        buffer.width <= 0 || buffer.height <= 0) {
+
+        ANativeWindow_unlockAndPost(videoWindow);
+        videoPostFailures.fetch_add(1);
+        return;
+    }
+
+    unsigned copyWidth = std::min(
+        width,
+        static_cast<unsigned>(buffer.width)
+    );
+
+    unsigned copyHeight = std::min(
+        height,
+        static_cast<unsigned>(buffer.height)
+    );
+
+    for (unsigned y = 0; y < copyHeight; ++y) {
         const uint8_t* sourceRow = source + y * pitch;
 
         uint8_t* destinationRow =
-            destination + y * buffer.stride * 4;
+            destination +
+            static_cast<size_t>(y) *
+            static_cast<size_t>(buffer.stride) * 4;
 
-        for (unsigned x = 0; x < width; ++x) {
-            uint8_t red = 0;
-            uint8_t green = 0;
-            uint8_t blue = 0;
-
-            if (currentPixelFormat ==
-                RETRO_PIXEL_FORMAT_XRGB8888) {
-
-                uint32_t pixel =
-                    reinterpret_cast<const uint32_t*>(
-                        sourceRow
-                    )[x];
-
-                red = (pixel >> 16) & 0xFF;
-                green = (pixel >> 8) & 0xFF;
-                blue = pixel & 0xFF;
-
-            } else {
-                uint16_t pixel =
-                    reinterpret_cast<const uint16_t*>(
-                        sourceRow
-                    )[x];
-
-                if (currentPixelFormat ==
-                    RETRO_PIXEL_FORMAT_RGB565) {
-
-                    red = ((pixel >> 11) & 0x1F) * 255 / 31;
-                    green = ((pixel >> 5) & 0x3F) * 255 / 63;
-                    blue = (pixel & 0x1F) * 255 / 31;
-
-                } else {
-                    red = ((pixel >> 10) & 0x1F) * 255 / 31;
-                    green = ((pixel >> 5) & 0x1F) * 255 / 31;
-                    blue = (pixel & 0x1F) * 255 / 31;
-                }
-            }
-
-            destinationRow[x * 4] = red;
-            destinationRow[x * 4 + 1] = green;
-            destinationRow[x * 4 + 2] = blue;
-            destinationRow[x * 4 + 3] = 255;
+        for (unsigned x = 0; x < copyWidth; ++x) {
+            convertPixel(
+                sourceRow + x * bytesPerPixel,
+                destinationRow + x * 4
+            );
         }
     }
 
-    ANativeWindow_unlockAndPost(videoWindow);
+    int postResult = ANativeWindow_unlockAndPost(videoWindow);
+
+    if (postResult == 0) {
+        videoPresentedFrames.fetch_add(1);
+    } else {
+        videoPostFailures.fetch_add(1);
+    }
 }
 
 // --------------------------------------------------
@@ -803,7 +937,6 @@ static size_t audioBatchCallback(
 // --------------------------------------------------
 
 static void inputPollCallback() {
-    // Os estados são atualizados diretamente pelo Android.
 }
 
 static int16_t inputStateCallback(
@@ -823,14 +956,13 @@ static int16_t inputStateCallback(
 }
 
 // --------------------------------------------------
-// ENCERRAMENTO DO NÚCLEO
+// ENCERRAR SOMENTE O JOGO
 // --------------------------------------------------
 
-static void closeCore() {
+static void stopGameInternal() {
     stopEmulation();
     closeAudio();
     resetJoypad();
-    resetVideoGeometry();
 
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
@@ -838,6 +970,16 @@ static void closeCore() {
 
     gameLoaded = false;
     gameData.clear();
+
+    resetVideoGeometry();
+}
+
+// --------------------------------------------------
+// ENCERRAMENTO COMPLETO DO NÚCLEO
+// --------------------------------------------------
+
+static void closeCore() {
+    stopGameInternal();
 
     if (coreInitialized && coreDeinit) {
         coreDeinit();
@@ -850,6 +992,7 @@ static void closeCore() {
     }
 
     coreHandle = nullptr;
+
     coreApiVersion = nullptr;
     coreSetEnvironment = nullptr;
     coreSetVideo = nullptr;
@@ -879,12 +1022,12 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
     jobject
 ) {
     return env->NewStringUTF(
-        "SPPL1 Native Engine 1.2 - Dynamic Video Geometry"
+        "SPPL1 Native Engine 1.3 - Video Diagnostics"
     );
 }
 
 // --------------------------------------------------
-// CONSULTAR RESOLUÇÃO ATUAL DO VÍDEO
+// RESOLUÇÃO ATUAL
 // --------------------------------------------------
 
 extern "C"
@@ -904,18 +1047,60 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVideoGeometry(
         return nullptr;
     }
 
-    env->SetIntArrayRegion(
-        result,
-        0,
-        2,
-        dimensions
-    );
-
+    env->SetIntArrayRegion(result, 0, 2, dimensions);
     return result;
 }
 
 // --------------------------------------------------
-// RECEBER ESTADO DOS BOTÕES DO ANDROID
+// DIAGNÓSTICOS DO VÍDEO
+// Ordem:
+// 0 callbacks
+// 1 quadros apresentados
+// 2 callbacks sem superfície
+// 3 falhas de lock
+// 4 falhas de apresentação
+// 5 quadros nulos/inválidos
+// 6 formato de pixel
+// 7 último pitch
+// 8 resultado setBuffersGeometry
+// 9 largura do buffer
+// 10 altura do buffer
+// 11 stride
+// --------------------------------------------------
+
+extern "C"
+JNIEXPORT jintArray JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeGetVideoDiagnostics(
+    JNIEnv* env,
+    jobject
+) {
+    jint values[12] = {
+        static_cast<jint>(videoCallbacks.load()),
+        static_cast<jint>(videoPresentedFrames.load()),
+        static_cast<jint>(videoWithoutSurface.load()),
+        static_cast<jint>(videoLockFailures.load()),
+        static_cast<jint>(videoPostFailures.load()),
+        static_cast<jint>(videoNullFrames.load()),
+        static_cast<jint>(videoLastFormat.load()),
+        static_cast<jint>(videoLastPitch.load()),
+        static_cast<jint>(videoLastGeometryResult.load()),
+        static_cast<jint>(videoLastBufferWidth.load()),
+        static_cast<jint>(videoLastBufferHeight.load()),
+        static_cast<jint>(videoLastStride.load())
+    };
+
+    jintArray result = env->NewIntArray(12);
+
+    if (!result) {
+        return nullptr;
+    }
+
+    env->SetIntArrayRegion(result, 0, 12, values);
+    return result;
+}
+
+// --------------------------------------------------
+// ESTADO DOS BOTÕES
 // --------------------------------------------------
 
 extern "C"
@@ -932,6 +1117,37 @@ Java_com_sppl1_emulator_MainActivity_nativeSetButtonState(
     }
 
     joypadButtons[button].store(pressed == JNI_TRUE);
+}
+
+// --------------------------------------------------
+// PAUSAR / RETOMAR EMULAÇÃO
+// --------------------------------------------------
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeSetEmulationPaused(
+    JNIEnv*,
+    jobject,
+    jboolean paused
+) {
+    emulationPaused.store(paused == JNI_TRUE);
+}
+
+// --------------------------------------------------
+// PARAR JOGO SEM DESCARREGAR O NÚCLEO
+// --------------------------------------------------
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeStopGame(
+    JNIEnv* env,
+    jobject
+) {
+    stopGameInternal();
+
+    return env->NewStringUTF(
+        "Jogo encerrado. Núcleo permanece carregado."
+    );
 }
 
 // --------------------------------------------------
@@ -972,6 +1188,9 @@ Java_com_sppl1_emulator_MainActivity_nativeSetSurface(
         }
 
         videoWindow = newWindow;
+
+        configuredWindowWidth = 0;
+        configuredWindowHeight = 0;
     }
 
     return env->NewStringUTF(
@@ -1054,26 +1273,19 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     closeCore();
 
     if (!path) {
-        return env->NewStringUTF(
-            "Caminho do núcleo inválido."
-        );
+        return env->NewStringUTF("Caminho do núcleo inválido.");
     }
 
     const char* corePath =
         env->GetStringUTFChars(path, nullptr);
 
     if (!corePath) {
-        return env->NewStringUTF(
-            "Caminho do núcleo inválido."
-        );
+        return env->NewStringUTF("Caminho do núcleo inválido.");
     }
 
     dlerror();
 
-    coreHandle = dlopen(
-        corePath,
-        RTLD_NOW | RTLD_LOCAL
-    );
+    coreHandle = dlopen(corePath, RTLD_NOW | RTLD_LOCAL);
 
     env->ReleaseStringUTFChars(path, corePath);
 
@@ -1087,9 +1299,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     }
 
 #define LOAD_FUNCTION(variable, name) \
-    variable = reinterpret_cast<decltype(variable)>( \
-        dlsym(coreHandle, name) \
-    ); \
+    variable = reinterpret_cast<decltype(variable)>(dlsym(coreHandle, name)); \
     if (!variable) { \
         std::string error = "Função ausente: "; \
         error += name; \
@@ -1136,8 +1346,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     coreInit();
     coreInitialized = true;
 
-    std::string result =
-        "Núcleo carregado e inicializado.";
+    std::string result = "Núcleo carregado e inicializado.";
 
     result += "\nAPI Libretro: ";
     result += std::to_string(version);
@@ -1157,8 +1366,8 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     result += "\nRenderizador Android: preparado";
     result += "\nÁudio OpenSL ES: preparado";
     result += "\nControles virtuais: preparados";
-    result += "\nDetecção dinâmica de resolução: preparada";
-    result += "\nCiclo de emulação: preparado";
+    result += "\nDiagnóstico de vídeo: preparado";
+    result += "\nPausa e encerramento: preparados";
 
     return env->NewStringUTF(result.c_str());
 }
@@ -1180,40 +1389,25 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
         );
     }
 
-    stopEmulation();
-    closeAudio();
-    resetJoypad();
-    resetVideoGeometry();
-
-    if (gameLoaded && coreUnloadGame) {
-        coreUnloadGame();
-        gameLoaded = false;
-        gameData.clear();
-    }
+    stopGameInternal();
+    resetVideoDiagnostics();
 
     if (!path) {
-        return env->NewStringUTF(
-            "Caminho do jogo inválido."
-        );
+        return env->NewStringUTF("Caminho do jogo inválido.");
     }
 
     const char* gamePath =
         env->GetStringUTFChars(path, nullptr);
 
     if (!gamePath) {
-        return env->NewStringUTF(
-            "Caminho do jogo inválido."
-        );
+        return env->NewStringUTF("Caminho do jogo inválido.");
     }
 
     retro_game_info gameInfo = {};
     gameInfo.path = gamePath;
 
     if (!systemInfo.need_fullpath) {
-        std::ifstream file(
-            gamePath,
-            std::ios::binary
-        );
+        std::ifstream file(gamePath, std::ios::binary);
 
         if (!file) {
             env->ReleaseStringUTFChars(path, gamePath);
@@ -1257,9 +1451,6 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     retro_system_av_info avInfo = {};
     coreGetAVInfo(&avInfo);
 
-    // A geometria base serve como resolução inicial.
-    // O videoCallback substituirá esses valores pela
-    // resolução real assim que receber o primeiro quadro.
     updateVideoGeometry(
         avInfo.geometry.base_width,
         avInfo.geometry.base_height
@@ -1274,10 +1465,10 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
 
     std::string result = "Jogo aceito pelo núcleo.";
 
-    result += "\nLargura: ";
+    result += "\nLargura inicial: ";
     result += std::to_string(videoWidth.load());
 
-    result += "\nAltura: ";
+    result += "\nAltura inicial: ";
     result += std::to_string(videoHeight.load());
 
     result += "\nTaxa de quadros: ";
@@ -1290,7 +1481,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     result += audioStarted ? "iniciado" : "indisponível";
 
     result += "\nControles virtuais: ativos";
-    result += "\nDetecção dinâmica de resolução: ativa";
+    result += "\nDiagnóstico de vídeo: ativo";
     result += "\nCiclo de emulação: iniciado";
 
     return env->NewStringUTF(result.c_str());
