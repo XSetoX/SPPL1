@@ -1,0 +1,30 @@
+
+name: Build PCSX-ReARMed Android Core
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar PCSX-ReARMed
+        run: |
+          git clone --depth 1 --recurse-submodules https://github.com/libretro/pcsx_rearmed.git pcsx
+
+      - name: Configurar Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27d
+
+      - name: Compilar núcleo
+        run: |
+          cd pcsx/jni
+          ndk-build -j2 APP_ABI="arm64-v8a armeabi-v7a x86 x86_64" APP_PLATFORM=android-23
+
+      - name: Salvar bibliotecas compiladas
+        uses: actions/upload-artifact@v4
+        with:
+          name: SPPL1-PCSX-ReARMed
+          path: pcsx/jni/libs/*/libretro.so
