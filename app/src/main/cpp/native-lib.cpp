@@ -9,6 +9,9 @@
 #include <iterator>
 #include <dlfcn.h>
 #include <mutex>
+#include <thread>
+#include <atomic>
+#include <chrono>
 
 #include <android/log.h>
 #include <android/native_window.h>
@@ -62,8 +65,74 @@ static std::string contentDirectory;
 static ANativeWindow* videoWindow = nullptr;
 static std::mutex videoMutex;
 
+static std::atomic<bool> emulationRunning(false);
+static std::thread emulationThread;
+
 static retro_pixel_format currentPixelFormat =
     RETRO_PIXEL_FORMAT_0RGB1555;
+
+static void stopEmulation() {
+    emulationRunning.store(false);
+
+    if (emulationThread.joinable()) {
+        emulationThread.join();
+    }
+}
+
+static void startEmulation(double fps) {
+    stopEmulation();
+
+    if (!gameLoaded || !coreRun) {
+        return;
+    }
+
+    if (fps < 1.0 || fps > 1000.0) {
+        fps = 60.0;
+    }
+
+    emulationRunning.store(true);
+
+    emulationThread = std::thread([fps]() {
+        using Clock = std::chrono::steady_clock;
+
+        auto frameDuration =
+            std::chrono::duration_cast<Clock::duration>(
+                std::chrono::duration<double>(1.0 / fps)
+            );
+
+        auto nextFrame = Clock::now();
+
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            LOG_TAG,
+            "Ciclo de emulação iniciado: %.2f FPS",
+            fps
+        );
+
+        while (emulationRunning.load()) {
+            if (coreRun && gameLoaded) {
+                coreRun();
+            } else {
+                break;
+            }
+
+            nextFrame += frameDuration;
+            auto now = Clock::now();
+
+            if (nextFrame > now) {
+                std::this_thread::sleep_until(nextFrame);
+            } else {
+                nextFrame = now;
+            }
+        }
+
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            LOG_TAG,
+            "Ciclo de emulação encerrado."
+        );
+    });
+}
 
 static void coreLog(
     enum retro_log_level level,
@@ -138,7 +207,7 @@ static bool environmentCallback(
         case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
             if (data) {
                 auto format =
-                    *static_cast<enum retro_pixel_format*>(data);
+                    *static_cast<retro_pixel_format*>(data);
 
                 if (format == RETRO_PIXEL_FORMAT_0RGB1555 ||
                     format == RETRO_PIXEL_FORMAT_RGB565 ||
@@ -170,18 +239,12 @@ static void videoCallback(
         return;
     }
 
-    if (ANativeWindow_getWidth(videoWindow) !=
-            static_cast<int32_t>(width) ||
-        ANativeWindow_getHeight(videoWindow) !=
-            static_cast<int32_t>(height)) {
-
-        ANativeWindow_setBuffersGeometry(
-            videoWindow,
-            static_cast<int32_t>(width),
-            static_cast<int32_t>(height),
-            WINDOW_FORMAT_RGBA_8888
-        );
-    }
+    ANativeWindow_setBuffersGeometry(
+        videoWindow,
+        static_cast<int32_t>(width),
+        static_cast<int32_t>(height),
+        WINDOW_FORMAT_RGBA_8888
+    );
 
     ANativeWindow_Buffer buffer = {};
 
@@ -196,12 +259,10 @@ static void videoCallback(
         static_cast<uint8_t*>(buffer.bits);
 
     for (unsigned y = 0; y < height; ++y) {
-        const uint8_t* sourceRow =
-            source + y * pitch;
+        const uint8_t* sourceRow = source + y * pitch;
 
         uint8_t* destinationRow =
-            destination +
-            y * buffer.stride * 4;
+            destination + y * buffer.stride * 4;
 
         for (unsigned x = 0; x < width; ++x) {
             uint8_t red = 0;
@@ -240,7 +301,7 @@ static void videoCallback(
                 }
             }
 
-            destinationRow[x * 4 + 0] = red;
+            destinationRow[x * 4] = red;
             destinationRow[x * 4 + 1] = green;
             destinationRow[x * 4 + 2] = blue;
             destinationRow[x * 4 + 3] = 255;
@@ -250,10 +311,7 @@ static void videoCallback(
     ANativeWindow_unlockAndPost(videoWindow);
 }
 
-static void audioCallback(
-    int16_t left,
-    int16_t right
-) {
+static void audioCallback(int16_t left, int16_t right) {
 }
 
 static size_t audioBatchCallback(
@@ -276,6 +334,8 @@ static int16_t inputStateCallback(
 }
 
 static void closeCore() {
+    stopEmulation();
+
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
     }
@@ -318,7 +378,7 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
     JNIEnv* env,
     jobject
 ) {
-    return env->NewStringUTF("SPPL1 Native Engine 0.7");
+    return env->NewStringUTF("SPPL1 Native Engine 0.8");
 }
 
 extern "C"
@@ -389,15 +449,14 @@ Java_com_sppl1_emulator_MainActivity_nativeSetDirectories(
         env->GetStringUTFChars(contentPath, nullptr);
 
     if (!systemChars || !saveChars || !contentChars) {
-        if (systemChars) {
+        if (systemChars)
             env->ReleaseStringUTFChars(systemPath, systemChars);
-        }
-        if (saveChars) {
+
+        if (saveChars)
             env->ReleaseStringUTFChars(savePath, saveChars);
-        }
-        if (contentChars) {
+
+        if (contentChars)
             env->ReleaseStringUTFChars(contentPath, contentChars);
-        }
 
         return env->NewStringUTF(
             "Erro ao acessar os caminhos das pastas."
@@ -426,13 +485,15 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
 ) {
     closeCore();
 
+    if (!path) {
+        return env->NewStringUTF("Caminho do núcleo inválido.");
+    }
+
     const char* corePath =
         env->GetStringUTFChars(path, nullptr);
 
     if (!corePath) {
-        return env->NewStringUTF(
-            "Caminho do núcleo inválido."
-        );
+        return env->NewStringUTF("Caminho do núcleo inválido.");
     }
 
     dlerror();
@@ -451,16 +512,16 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
         return env->NewStringUTF(message.c_str());
     }
 
-    #define LOAD_FUNCTION(variable, name) \
-        variable = reinterpret_cast<decltype(variable)>( \
-            dlsym(coreHandle, name) \
-        ); \
-        if (!variable) { \
-            std::string error = "Função ausente: "; \
-            error += name; \
-            closeCore(); \
-            return env->NewStringUTF(error.c_str()); \
-        }
+#define LOAD_FUNCTION(variable, name) \
+    variable = reinterpret_cast<decltype(variable)>( \
+        dlsym(coreHandle, name) \
+    ); \
+    if (!variable) { \
+        std::string error = "Função ausente: "; \
+        error += name; \
+        closeCore(); \
+        return env->NewStringUTF(error.c_str()); \
+    }
 
     LOAD_FUNCTION(coreApiVersion, "retro_api_version")
     LOAD_FUNCTION(coreSetEnvironment, "retro_set_environment")
@@ -477,13 +538,12 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     LOAD_FUNCTION(coreRun, "retro_run")
     LOAD_FUNCTION(coreGetAVInfo, "retro_get_system_av_info")
 
-    #undef LOAD_FUNCTION
+#undef LOAD_FUNCTION
 
     unsigned version = coreApiVersion();
 
     if (version != RETRO_API_VERSION) {
         closeCore();
-
         return env->NewStringUTF(
             "Versão da API Libretro incompatível."
         );
@@ -500,30 +560,25 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     coreInit();
     coreInitialized = true;
 
-    std::string result =
-        "Núcleo carregado e inicializado.";
+    std::string result = "Núcleo carregado e inicializado.";
 
     result += "\nAPI Libretro: ";
     result += std::to_string(version);
 
     result += "\nNúcleo: ";
     result += systemInfo.library_name
-        ? systemInfo.library_name
-        : "Desconhecido";
+        ? systemInfo.library_name : "Desconhecido";
 
     result += "\nVersão: ";
     result += systemInfo.library_version
-        ? systemInfo.library_version
-        : "Desconhecida";
+        ? systemInfo.library_version : "Desconhecida";
 
     result += "\nExtensões: ";
     result += systemInfo.valid_extensions
-        ? systemInfo.valid_extensions
-        : "Não informadas";
+        ? systemInfo.valid_extensions : "Não informadas";
 
-    result += "\nCarregamento de jogos: preparado";
-    result += "\nDiretórios: configurados";
     result += "\nRenderizador Android: preparado";
+    result += "\nCiclo de emulação: preparado";
 
     return env->NewStringUTF(result.c_str());
 }
@@ -541,19 +596,23 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
         );
     }
 
+    stopEmulation();
+
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
         gameLoaded = false;
         gameData.clear();
     }
 
+    if (!path) {
+        return env->NewStringUTF("Caminho do jogo inválido.");
+    }
+
     const char* gamePath =
         env->GetStringUTFChars(path, nullptr);
 
     if (!gamePath) {
-        return env->NewStringUTF(
-            "Caminho do jogo inválido."
-        );
+        return env->NewStringUTF("Caminho do jogo inválido.");
     }
 
     retro_game_info gameInfo = {};
@@ -607,6 +666,10 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     retro_system_av_info avInfo = {};
     coreGetAVInfo(&avInfo);
 
+    double fps = avInfo.timing.fps;
+
+    startEmulation(fps);
+
     std::string result = "Jogo aceito pelo núcleo.";
 
     result += "\nLargura: ";
@@ -616,9 +679,9 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     result += std::to_string(avInfo.geometry.base_height);
 
     result += "\nTaxa de quadros: ";
-    result += std::to_string(avInfo.timing.fps);
+    result += std::to_string(fps);
 
-    result += "\nExecução dos quadros: ainda não iniciada";
+    result += "\nCiclo de emulação: iniciado";
 
     return env->NewStringUTF(result.c_str());
 }
