@@ -8,7 +8,12 @@
 #include <fstream>
 #include <iterator>
 #include <dlfcn.h>
+#include <mutex>
+
 #include <android/log.h>
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
+
 #include <libretro.h>
 
 #define LOG_TAG "SPPL1-Core"
@@ -54,6 +59,12 @@ static std::string systemDirectory;
 static std::string saveDirectory;
 static std::string contentDirectory;
 
+static ANativeWindow* videoWindow = nullptr;
+static std::mutex videoMutex;
+
+static retro_pixel_format currentPixelFormat =
+    RETRO_PIXEL_FORMAT_0RGB1555;
+
 static void coreLog(
     enum retro_log_level level,
     const char* format,
@@ -77,7 +88,6 @@ static bool environmentCallback(
     void* data
 ) {
     switch (command) {
-
         case RETRO_ENVIRONMENT_GET_CAN_DUPE:
             if (data) {
                 *static_cast<bool*>(data) = true;
@@ -89,7 +99,6 @@ static bool environmentCallback(
             if (data) {
                 auto* callback =
                     static_cast<retro_log_callback*>(data);
-
                 callback->log = coreLog;
                 return true;
             }
@@ -131,9 +140,12 @@ static bool environmentCallback(
                 auto format =
                     *static_cast<enum retro_pixel_format*>(data);
 
-                return format == RETRO_PIXEL_FORMAT_0RGB1555 ||
-                       format == RETRO_PIXEL_FORMAT_RGB565 ||
-                       format == RETRO_PIXEL_FORMAT_XRGB8888;
+                if (format == RETRO_PIXEL_FORMAT_0RGB1555 ||
+                    format == RETRO_PIXEL_FORMAT_RGB565 ||
+                    format == RETRO_PIXEL_FORMAT_XRGB8888) {
+                    currentPixelFormat = format;
+                    return true;
+                }
             }
             return false;
 
@@ -148,14 +160,100 @@ static void videoCallback(
     unsigned height,
     size_t pitch
 ) {
-    // O envio dos quadros ao renderizador Android será integrado depois.
+    if (!data || width == 0 || height == 0) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(videoMutex);
+
+    if (!videoWindow) {
+        return;
+    }
+
+    if (ANativeWindow_getWidth(videoWindow) !=
+            static_cast<int32_t>(width) ||
+        ANativeWindow_getHeight(videoWindow) !=
+            static_cast<int32_t>(height)) {
+
+        ANativeWindow_setBuffersGeometry(
+            videoWindow,
+            static_cast<int32_t>(width),
+            static_cast<int32_t>(height),
+            WINDOW_FORMAT_RGBA_8888
+        );
+    }
+
+    ANativeWindow_Buffer buffer = {};
+
+    if (ANativeWindow_lock(videoWindow, &buffer, nullptr) != 0) {
+        return;
+    }
+
+    const uint8_t* source =
+        static_cast<const uint8_t*>(data);
+
+    uint8_t* destination =
+        static_cast<uint8_t*>(buffer.bits);
+
+    for (unsigned y = 0; y < height; ++y) {
+        const uint8_t* sourceRow =
+            source + y * pitch;
+
+        uint8_t* destinationRow =
+            destination +
+            y * buffer.stride * 4;
+
+        for (unsigned x = 0; x < width; ++x) {
+            uint8_t red = 0;
+            uint8_t green = 0;
+            uint8_t blue = 0;
+
+            if (currentPixelFormat ==
+                RETRO_PIXEL_FORMAT_XRGB8888) {
+
+                uint32_t pixel =
+                    reinterpret_cast<const uint32_t*>(
+                        sourceRow
+                    )[x];
+
+                red = (pixel >> 16) & 0xFF;
+                green = (pixel >> 8) & 0xFF;
+                blue = pixel & 0xFF;
+
+            } else {
+                uint16_t pixel =
+                    reinterpret_cast<const uint16_t*>(
+                        sourceRow
+                    )[x];
+
+                if (currentPixelFormat ==
+                    RETRO_PIXEL_FORMAT_RGB565) {
+
+                    red = ((pixel >> 11) & 0x1F) * 255 / 31;
+                    green = ((pixel >> 5) & 0x3F) * 255 / 63;
+                    blue = (pixel & 0x1F) * 255 / 31;
+
+                } else {
+                    red = ((pixel >> 10) & 0x1F) * 255 / 31;
+                    green = ((pixel >> 5) & 0x1F) * 255 / 31;
+                    blue = (pixel & 0x1F) * 255 / 31;
+                }
+            }
+
+            destinationRow[x * 4 + 0] = red;
+            destinationRow[x * 4 + 1] = green;
+            destinationRow[x * 4 + 2] = blue;
+            destinationRow[x * 4 + 3] = 255;
+        }
+    }
+
+    ANativeWindow_unlockAndPost(videoWindow);
 }
 
 static void audioCallback(
     int16_t left,
     int16_t right
 ) {
-    // O áudio Android será integrado depois.
 }
 
 static size_t audioBatchCallback(
@@ -166,7 +264,6 @@ static size_t audioBatchCallback(
 }
 
 static void inputPollCallback() {
-    // Controles serão integrados depois.
 }
 
 static int16_t inputStateCallback(
@@ -179,7 +276,6 @@ static int16_t inputStateCallback(
 }
 
 static void closeCore() {
-
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
     }
@@ -198,7 +294,6 @@ static void closeCore() {
     }
 
     coreHandle = nullptr;
-
     coreApiVersion = nullptr;
     coreSetEnvironment = nullptr;
     coreSetVideo = nullptr;
@@ -223,7 +318,50 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
     JNIEnv* env,
     jobject
 ) {
-    return env->NewStringUTF("SPPL1 Native Engine 0.6");
+    return env->NewStringUTF("SPPL1 Native Engine 0.7");
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeSetSurface(
+    JNIEnv* env,
+    jobject,
+    jobject surface
+) {
+    ANativeWindow* newWindow = nullptr;
+
+    if (surface) {
+        newWindow = ANativeWindow_fromSurface(env, surface);
+
+        if (!newWindow) {
+            return env->NewStringUTF(
+                "Erro ao conectar a superfície de vídeo."
+            );
+        }
+
+        ANativeWindow_setBuffersGeometry(
+            newWindow,
+            0,
+            0,
+            WINDOW_FORMAT_RGBA_8888
+        );
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(videoMutex);
+
+        if (videoWindow) {
+            ANativeWindow_release(videoWindow);
+        }
+
+        videoWindow = newWindow;
+    }
+
+    return env->NewStringUTF(
+        newWindow
+            ? "Superfície de vídeo conectada."
+            : "Superfície de vídeo desconectada."
+    );
 }
 
 extern "C"
@@ -235,7 +373,6 @@ Java_com_sppl1_emulator_MainActivity_nativeSetDirectories(
     jstring savePath,
     jstring contentPath
 ) {
-
     if (!systemPath || !savePath || !contentPath) {
         return env->NewStringUTF(
             "Erro: um ou mais caminhos são inválidos."
@@ -252,15 +389,12 @@ Java_com_sppl1_emulator_MainActivity_nativeSetDirectories(
         env->GetStringUTFChars(contentPath, nullptr);
 
     if (!systemChars || !saveChars || !contentChars) {
-
         if (systemChars) {
             env->ReleaseStringUTFChars(systemPath, systemChars);
         }
-
         if (saveChars) {
             env->ReleaseStringUTFChars(savePath, saveChars);
         }
-
         if (contentChars) {
             env->ReleaseStringUTFChars(contentPath, contentChars);
         }
@@ -290,7 +424,6 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     jobject,
     jstring path
 ) {
-
     closeCore();
 
     const char* corePath =
@@ -312,12 +445,9 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     env->ReleaseStringUTFChars(path, corePath);
 
     if (!coreHandle) {
-
         const char* error = dlerror();
-
         std::string message = "Erro ao abrir núcleo: ";
         message += error ? error : "desconhecido";
-
         return env->NewStringUTF(message.c_str());
     }
 
@@ -352,7 +482,6 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     unsigned version = coreApiVersion();
 
     if (version != RETRO_API_VERSION) {
-
         closeCore();
 
         return env->NewStringUTF(
@@ -368,7 +497,6 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     coreSetInputState(inputStateCallback);
 
     coreGetSystemInfo(&systemInfo);
-
     coreInit();
     coreInitialized = true;
 
@@ -394,8 +522,8 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
         : "Não informadas";
 
     result += "\nCarregamento de jogos: preparado";
-
     result += "\nDiretórios: configurados";
+    result += "\nRenderizador Android: preparado";
 
     return env->NewStringUTF(result.c_str());
 }
@@ -407,7 +535,6 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     jobject,
     jstring path
 ) {
-
     if (!coreInitialized || !coreLoadGame) {
         return env->NewStringUTF(
             "O núcleo ainda não foi inicializado."
@@ -416,7 +543,6 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
 
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
-
         gameLoaded = false;
         gameData.clear();
     }
@@ -431,18 +557,15 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     }
 
     retro_game_info gameInfo = {};
-
     gameInfo.path = gamePath;
 
     if (!systemInfo.need_fullpath) {
-
         std::ifstream file(
             gamePath,
             std::ios::binary
         );
 
         if (!file) {
-
             env->ReleaseStringUTFChars(path, gamePath);
 
             return env->NewStringUTF(
@@ -456,7 +579,6 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
         );
 
         if (gameData.empty()) {
-
             env->ReleaseStringUTFChars(path, gamePath);
 
             return env->NewStringUTF(
@@ -473,7 +595,6 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     env->ReleaseStringUTFChars(path, gamePath);
 
     if (!success) {
-
         gameData.clear();
 
         return env->NewStringUTF(
@@ -484,7 +605,6 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     gameLoaded = true;
 
     retro_system_av_info avInfo = {};
-
     coreGetAVInfo(&avInfo);
 
     std::string result = "Jogo aceito pelo núcleo.";
