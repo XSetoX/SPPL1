@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
 
     external fun nativeGetVersion(): String
     external fun nativeLoadCore(path: String): String
+    external fun nativeLoadGame(path: String): String
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,7 +51,11 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            SPPL1App(engineVersion, coreStatus)
+            SPPL1App(
+                engineVersion,
+                coreStatus,
+                ::nativeLoadGame
+            )
         }
     }
 }
@@ -58,7 +63,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SPPL1App(
     engineVersion: String,
-    coreStatus: String
+    coreStatus: String,
+    loadGame: (String) -> String
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -78,7 +84,15 @@ fun SPPL1App(
         mutableStateOf("")
     }
 
+    var gameStatus by remember {
+        mutableStateOf("Nenhum jogo carregado.")
+    }
+
     var importing by remember {
+        mutableStateOf(false)
+    }
+
+    var loadingGame by remember {
         mutableStateOf(false)
     }
 
@@ -116,7 +130,6 @@ fun SPPL1App(
                         null,
                         null
                     )?.use { cursor ->
-
                         if (cursor.moveToFirst()) {
                             val index = cursor.getColumnIndex(
                                 OpenableColumns.DISPLAY_NAME
@@ -158,11 +171,9 @@ fun SPPL1App(
                     }
 
                 } catch (error: Exception) {
-
                     mainHandler.post {
                         importStatus =
                             "Erro ao importar: ${error.message}"
-
                         importing = false
                     }
                 }
@@ -182,9 +193,7 @@ fun SPPL1App(
             containerColor = Background,
 
             bottomBar = {
-                NavigationBar(
-                    containerColor = Panel
-                ) {
+                NavigationBar(containerColor = Panel) {
 
                     val navigationItems = listOf(
                         "Jogos" to Icons.Default.SportsEsports,
@@ -197,18 +206,15 @@ fun SPPL1App(
 
                         NavigationBarItem(
                             selected = selectedTab == index,
-
                             onClick = {
                                 selectedTab = index
                             },
-
                             icon = {
                                 Icon(
                                     item.second,
                                     contentDescription = item.first
                                 )
                             },
-
                             label = {
                                 Text(item.first)
                             }
@@ -272,12 +278,9 @@ fun SPPL1App(
                             onClick = {
                                 filePicker.launch(arrayOf("*/*"))
                             },
-
-                            enabled = !importing,
-
+                            enabled = !importing && !loadingGame,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-
                             Icon(
                                 Icons.Default.Add,
                                 contentDescription = null
@@ -290,10 +293,9 @@ fun SPPL1App(
                             Text("Adicionar jogo")
                         }
 
-                        if (importing || importStatus.isNotEmpty()) {
-
+                        if (importStatus.isNotEmpty()) {
                             Spacer(
-                                modifier = Modifier.height(10.dp)
+                                modifier = Modifier.height(8.dp)
                             )
 
                             Text(
@@ -303,7 +305,42 @@ fun SPPL1App(
                         }
 
                         Spacer(
-                            modifier = Modifier.height(20.dp)
+                            modifier = Modifier.height(12.dp)
+                        )
+
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = Panel
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp)
+                            ) {
+                                Text(
+                                    "Estado do jogo",
+                                    color = White,
+                                    fontSize = 16.sp
+                                )
+
+                                Spacer(
+                                    modifier = Modifier.height(6.dp)
+                                )
+
+                                Text(
+                                    if (loadingGame) {
+                                        "Carregando jogo..."
+                                    } else {
+                                        gameStatus
+                                    },
+                                    color = Color.LightGray,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+
+                        Spacer(
+                            modifier = Modifier.height(18.dp)
                         )
 
                         if (games.isEmpty()) {
@@ -311,11 +348,6 @@ fun SPPL1App(
                             Text(
                                 "Sua biblioteca está vazia.",
                                 color = Color.LightGray
-                            )
-
-                            Text(
-                                "Adicione um jogo de PlayStation para começar.",
-                                color = Color.Gray
                             )
 
                         } else {
@@ -347,16 +379,53 @@ fun SPPL1App(
                                             )
 
                                             Text(
-                                                "Importado • ${
-                                                    String.format(
-                                                        "%.1f MB",
-                                                        game.length() / 1048576.0
-                                                    )
-                                                }",
-
+                                                String.format(
+                                                    "%.1f MB",
+                                                    game.length() / 1048576.0
+                                                ),
                                                 color = Color.LightGray,
                                                 fontSize = 12.sp
                                             )
+
+                                            Spacer(
+                                                modifier = Modifier.height(12.dp)
+                                            )
+
+                                            Button(
+                                                onClick = {
+                                                    loadingGame = true
+                                                    gameStatus =
+                                                        "Preparando carregamento..."
+
+                                                    Thread {
+                                                        val result = try {
+                                                            loadGame(
+                                                                game.absolutePath
+                                                            )
+                                                        } catch (error: Exception) {
+                                                            "Erro: ${error.message}"
+                                                        }
+
+                                                        mainHandler.post {
+                                                            gameStatus = result
+                                                            loadingGame = false
+                                                        }
+                                                    }.start()
+                                                },
+                                                enabled = !loadingGame && !importing,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.PlayArrow,
+                                                    contentDescription = null
+                                                )
+
+                                                Spacer(
+                                                    modifier = Modifier.width(8.dp)
+                                                )
+
+                                                Text("Carregar jogo")
+                                            }
                                         }
                                     }
                                 }
@@ -389,7 +458,6 @@ fun PlaceholderPage(
     title: String,
     description: String
 ) {
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
