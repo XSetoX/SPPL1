@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdarg>
 #include <vector>
+#include <array>
 #include <fstream>
 #include <iterator>
 #include <dlfcn.h>
@@ -12,14 +13,22 @@
 #include <thread>
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 
+#include <SLES/OpenSLES.h>
+#include <SLES/OpenSLES_Android.h>
+
 #include <libretro.h>
 
 #define LOG_TAG "SPPL1-Core"
+
+#define AUDIO_BUFFER_FRAMES 2048
+#define AUDIO_QUEUE_BUFFERS 3
+#define AUDIO_RING_SAMPLES 65536
 
 using retro_api_version_fn = unsigned (*)();
 using retro_set_environment_fn = void (*)(retro_environment_t);
@@ -71,6 +80,378 @@ static std::thread emulationThread;
 static retro_pixel_format currentPixelFormat =
     RETRO_PIXEL_FORMAT_0RGB1555;
 
+// --------------------------------------------------
+// AUDIO NATIVO OPENSL ES
+// --------------------------------------------------
+
+static SLObjectItf audioEngineObject = nullptr;
+static SLEngineItf audioEngine = nullptr;
+static SLObjectItf audioOutputMixObject = nullptr;
+static SLObjectItf audioPlayerObject = nullptr;
+static SLPlayItf audioPlayInterface = nullptr;
+static SLAndroidSimpleBufferQueueItf audioBufferQueue = nullptr;
+
+static std::array<
+    std::array<int16_t, AUDIO_BUFFER_FRAMES * 2>,
+    AUDIO_QUEUE_BUFFERS
+> audioBuffers = {};
+
+static std::array<int16_t, AUDIO_RING_SAMPLES> audioRing = {};
+
+static size_t audioReadPosition = 0;
+static size_t audioWritePosition = 0;
+static size_t audioSamplesAvailable = 0;
+
+static size_t audioNextBuffer = 0;
+
+static std::mutex audioMutex;
+static std::atomic<bool> audioReady(false);
+
+static void pushAudioSamples(
+    const int16_t* samples,
+    size_t count
+) {
+    if (!samples || count == 0) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(audioMutex);
+
+    for (size_t i = 0; i < count; ++i) {
+        if (audioSamplesAvailable >= AUDIO_RING_SAMPLES) {
+            audioReadPosition =
+                (audioReadPosition + 1) % AUDIO_RING_SAMPLES;
+
+            --audioSamplesAvailable;
+        }
+
+        audioRing[audioWritePosition] = samples[i];
+
+        audioWritePosition =
+            (audioWritePosition + 1) % AUDIO_RING_SAMPLES;
+
+        ++audioSamplesAvailable;
+    }
+}
+
+static void fillAudioBuffer(size_t index) {
+    if (!audioBufferQueue || index >= AUDIO_QUEUE_BUFFERS) {
+        return;
+    }
+
+    auto& buffer = audioBuffers[index];
+
+    buffer.fill(0);
+
+    {
+        std::lock_guard<std::mutex> lock(audioMutex);
+
+        size_t samplesToCopy = std::min(
+            buffer.size(),
+            audioSamplesAvailable
+        );
+
+        for (size_t i = 0; i < samplesToCopy; ++i) {
+            buffer[i] = audioRing[audioReadPosition];
+
+            audioReadPosition =
+                (audioReadPosition + 1) % AUDIO_RING_SAMPLES;
+        }
+
+        audioSamplesAvailable -= samplesToCopy;
+    }
+
+    SLresult result = (*audioBufferQueue)->Enqueue(
+        audioBufferQueue,
+        buffer.data(),
+        static_cast<SLuint32>(
+            buffer.size() * sizeof(int16_t)
+        )
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        __android_log_print(
+            ANDROID_LOG_ERROR,
+            LOG_TAG,
+            "Erro ao adicionar buffer de áudio: %d",
+            result
+        );
+    }
+}
+
+static void audioQueueCallback(
+    SLAndroidSimpleBufferQueueItf queue,
+    void* context
+) {
+    (void)queue;
+    (void)context;
+
+    if (!audioReady.load()) {
+        return;
+    }
+
+    size_t index = audioNextBuffer;
+
+    audioNextBuffer =
+        (audioNextBuffer + 1) % AUDIO_QUEUE_BUFFERS;
+
+    fillAudioBuffer(index);
+}
+
+static void closeAudio() {
+    audioReady.store(false);
+
+    if (audioPlayInterface) {
+        (*audioPlayInterface)->SetPlayState(
+            audioPlayInterface,
+            SL_PLAYSTATE_STOPPED
+        );
+    }
+
+    if (audioBufferQueue) {
+        (*audioBufferQueue)->Clear(audioBufferQueue);
+        (*audioBufferQueue)->RegisterCallback(
+            audioBufferQueue,
+            nullptr,
+            nullptr
+        );
+    }
+
+    if (audioPlayerObject) {
+        (*audioPlayerObject)->Destroy(audioPlayerObject);
+    }
+
+    audioPlayerObject = nullptr;
+    audioPlayInterface = nullptr;
+    audioBufferQueue = nullptr;
+
+    if (audioOutputMixObject) {
+        (*audioOutputMixObject)->Destroy(
+            audioOutputMixObject
+        );
+    }
+
+    audioOutputMixObject = nullptr;
+
+    if (audioEngineObject) {
+        (*audioEngineObject)->Destroy(audioEngineObject);
+    }
+
+    audioEngineObject = nullptr;
+    audioEngine = nullptr;
+
+    audioNextBuffer = 0;
+
+    {
+        std::lock_guard<std::mutex> lock(audioMutex);
+
+        audioReadPosition = 0;
+        audioWritePosition = 0;
+        audioSamplesAvailable = 0;
+
+        audioRing.fill(0);
+    }
+}
+
+static bool initializeAudio(double sampleRate) {
+    closeAudio();
+
+    if (sampleRate < 8000.0 || sampleRate > 192000.0) {
+        sampleRate = 44100.0;
+    }
+
+    SLresult result = slCreateEngine(
+        &audioEngineObject,
+        0,
+        nullptr,
+        0,
+        nullptr,
+        nullptr
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        __android_log_print(
+            ANDROID_LOG_ERROR,
+            LOG_TAG,
+            "Falha ao criar motor OpenSL ES."
+        );
+
+        closeAudio();
+        return false;
+    }
+
+    result = (*audioEngineObject)->Realize(
+        audioEngineObject,
+        SL_BOOLEAN_FALSE
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        closeAudio();
+        return false;
+    }
+
+    result = (*audioEngineObject)->GetInterface(
+        audioEngineObject,
+        SL_IID_ENGINE,
+        &audioEngine
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        closeAudio();
+        return false;
+    }
+
+    result = (*audioEngine)->CreateOutputMix(
+        audioEngine,
+        &audioOutputMixObject,
+        0,
+        nullptr,
+        nullptr
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        closeAudio();
+        return false;
+    }
+
+    result = (*audioOutputMixObject)->Realize(
+        audioOutputMixObject,
+        SL_BOOLEAN_FALSE
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        closeAudio();
+        return false;
+    }
+
+    SLDataLocator_AndroidSimpleBufferQueue bufferLocator = {
+        SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE,
+        AUDIO_QUEUE_BUFFERS
+    };
+
+    SLDataFormat_PCM audioFormat = {
+        SL_DATAFORMAT_PCM,
+        2,
+        static_cast<SLuint32>(sampleRate * 1000.0),
+        SL_PCMSAMPLEFORMAT_FIXED_16,
+        SL_PCMSAMPLEFORMAT_FIXED_16,
+        SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT,
+        SL_BYTEORDER_LITTLEENDIAN
+    };
+
+    SLDataSource audioSource = {
+        &bufferLocator,
+        &audioFormat
+    };
+
+    SLDataLocator_OutputMix outputLocator = {
+        SL_DATALOCATOR_OUTPUTMIX,
+        audioOutputMixObject
+    };
+
+    SLDataSink audioSink = {
+        &outputLocator,
+        nullptr
+    };
+
+    const SLInterfaceID interfaceIds[] = {
+        SL_IID_ANDROIDSIMPLEBUFFERQUEUE
+    };
+
+    const SLboolean interfaceRequired[] = {
+        SL_BOOLEAN_TRUE
+    };
+
+    result = (*audioEngine)->CreateAudioPlayer(
+        audioEngine,
+        &audioPlayerObject,
+        &audioSource,
+        &audioSink,
+        1,
+        interfaceIds,
+        interfaceRequired
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        closeAudio();
+        return false;
+    }
+
+    result = (*audioPlayerObject)->Realize(
+        audioPlayerObject,
+        SL_BOOLEAN_FALSE
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        closeAudio();
+        return false;
+    }
+
+    result = (*audioPlayerObject)->GetInterface(
+        audioPlayerObject,
+        SL_IID_PLAY,
+        &audioPlayInterface
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        closeAudio();
+        return false;
+    }
+
+    result = (*audioPlayerObject)->GetInterface(
+        audioPlayerObject,
+        SL_IID_ANDROIDSIMPLEBUFFERQUEUE,
+        &audioBufferQueue
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        closeAudio();
+        return false;
+    }
+
+    result = (*audioBufferQueue)->RegisterCallback(
+        audioBufferQueue,
+        audioQueueCallback,
+        nullptr
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        closeAudio();
+        return false;
+    }
+
+    audioNextBuffer = 0;
+
+    audioReady.store(true);
+
+    for (size_t i = 0; i < AUDIO_QUEUE_BUFFERS; ++i) {
+        fillAudioBuffer(i);
+    }
+
+    result = (*audioPlayInterface)->SetPlayState(
+        audioPlayInterface,
+        SL_PLAYSTATE_PLAYING
+    );
+
+    if (result != SL_RESULT_SUCCESS) {
+        closeAudio();
+        return false;
+    }
+
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        LOG_TAG,
+        "Áudio OpenSL ES iniciado: %.0f Hz",
+        sampleRate
+    );
+
+    return true;
+}
+
+// --------------------------------------------------
+// CICLO DE EMULAÇÃO
+// --------------------------------------------------
+
 static void stopEmulation() {
     emulationRunning.store(false);
 
@@ -117,6 +498,7 @@ static void startEmulation(double fps) {
             }
 
             nextFrame += frameDuration;
+
             auto now = Clock::now();
 
             if (nextFrame > now) {
@@ -134,11 +516,17 @@ static void startEmulation(double fps) {
     });
 }
 
+// --------------------------------------------------
+// LIBRETRO
+// --------------------------------------------------
+
 static void coreLog(
     enum retro_log_level level,
     const char* format,
     ...
 ) {
+    (void)level;
+
     va_list args;
     va_start(args, format);
 
@@ -168,6 +556,7 @@ static bool environmentCallback(
             if (data) {
                 auto* callback =
                     static_cast<retro_log_callback*>(data);
+
                 callback->log = coreLog;
                 return true;
             }
@@ -184,6 +573,7 @@ static bool environmentCallback(
             if (data && !systemDirectory.empty()) {
                 *static_cast<const char**>(data) =
                     systemDirectory.c_str();
+
                 return true;
             }
             return false;
@@ -192,6 +582,7 @@ static bool environmentCallback(
             if (data && !saveDirectory.empty()) {
                 *static_cast<const char**>(data) =
                     saveDirectory.c_str();
+
                 return true;
             }
             return false;
@@ -200,6 +591,7 @@ static bool environmentCallback(
             if (data && !contentDirectory.empty()) {
                 *static_cast<const char**>(data) =
                     contentDirectory.c_str();
+
                 return true;
             }
             return false;
@@ -212,6 +604,7 @@ static bool environmentCallback(
                 if (format == RETRO_PIXEL_FORMAT_0RGB1555 ||
                     format == RETRO_PIXEL_FORMAT_RGB565 ||
                     format == RETRO_PIXEL_FORMAT_XRGB8888) {
+
                     currentPixelFormat = format;
                     return true;
                 }
@@ -222,6 +615,10 @@ static bool environmentCallback(
             return false;
     }
 }
+
+// --------------------------------------------------
+// VÍDEO
+// --------------------------------------------------
 
 static void videoCallback(
     const void* data,
@@ -248,7 +645,11 @@ static void videoCallback(
 
     ANativeWindow_Buffer buffer = {};
 
-    if (ANativeWindow_lock(videoWindow, &buffer, nullptr) != 0) {
+    if (ANativeWindow_lock(
+        videoWindow,
+        &buffer,
+        nullptr
+    ) != 0) {
         return;
     }
 
@@ -311,15 +712,35 @@ static void videoCallback(
     ANativeWindow_unlockAndPost(videoWindow);
 }
 
+// --------------------------------------------------
+// CALLBACKS DE ÁUDIO LIBRETRO
+// --------------------------------------------------
+
 static void audioCallback(int16_t left, int16_t right) {
+    int16_t samples[2] = {
+        left,
+        right
+    };
+
+    pushAudioSamples(samples, 2);
 }
 
 static size_t audioBatchCallback(
     const int16_t* data,
     size_t frames
 ) {
+    if (!data || frames == 0) {
+        return 0;
+    }
+
+    pushAudioSamples(data, frames * 2);
+
     return frames;
 }
+
+// --------------------------------------------------
+// CONTROLES
+// --------------------------------------------------
 
 static void inputPollCallback() {
 }
@@ -330,11 +751,22 @@ static int16_t inputStateCallback(
     unsigned index,
     unsigned id
 ) {
+    (void)port;
+    (void)device;
+    (void)index;
+    (void)id;
+
     return 0;
 }
 
+// --------------------------------------------------
+// ENCERRAMENTO DO NÚCLEO
+// --------------------------------------------------
+
 static void closeCore() {
     stopEmulation();
+
+    closeAudio();
 
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
@@ -372,14 +804,24 @@ static void closeCore() {
     systemInfo = {};
 }
 
+// --------------------------------------------------
+// VERSÃO DO MOTOR
+// --------------------------------------------------
+
 extern "C"
 JNIEXPORT jstring JNICALL
 Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
     JNIEnv* env,
     jobject
 ) {
-    return env->NewStringUTF("SPPL1 Native Engine 0.8");
+    return env->NewStringUTF(
+        "SPPL1 Native Engine 0.9 - OpenSL ES Audio"
+    );
 }
+
+// --------------------------------------------------
+// SUPERFÍCIE DE VÍDEO
+// --------------------------------------------------
 
 extern "C"
 JNIEXPORT jstring JNICALL
@@ -391,7 +833,10 @@ Java_com_sppl1_emulator_MainActivity_nativeSetSurface(
     ANativeWindow* newWindow = nullptr;
 
     if (surface) {
-        newWindow = ANativeWindow_fromSurface(env, surface);
+        newWindow = ANativeWindow_fromSurface(
+            env,
+            surface
+        );
 
         if (!newWindow) {
             return env->NewStringUTF(
@@ -424,6 +869,10 @@ Java_com_sppl1_emulator_MainActivity_nativeSetSurface(
     );
 }
 
+// --------------------------------------------------
+// DIRETÓRIOS
+// --------------------------------------------------
+
 extern "C"
 JNIEXPORT jstring JNICALL
 Java_com_sppl1_emulator_MainActivity_nativeSetDirectories(
@@ -449,14 +898,26 @@ Java_com_sppl1_emulator_MainActivity_nativeSetDirectories(
         env->GetStringUTFChars(contentPath, nullptr);
 
     if (!systemChars || !saveChars || !contentChars) {
-        if (systemChars)
-            env->ReleaseStringUTFChars(systemPath, systemChars);
+        if (systemChars) {
+            env->ReleaseStringUTFChars(
+                systemPath,
+                systemChars
+            );
+        }
 
-        if (saveChars)
-            env->ReleaseStringUTFChars(savePath, saveChars);
+        if (saveChars) {
+            env->ReleaseStringUTFChars(
+                savePath,
+                saveChars
+            );
+        }
 
-        if (contentChars)
-            env->ReleaseStringUTFChars(contentPath, contentChars);
+        if (contentChars) {
+            env->ReleaseStringUTFChars(
+                contentPath,
+                contentChars
+            );
+        }
 
         return env->NewStringUTF(
             "Erro ao acessar os caminhos das pastas."
@@ -476,6 +937,10 @@ Java_com_sppl1_emulator_MainActivity_nativeSetDirectories(
     );
 }
 
+// --------------------------------------------------
+// CARREGAMENTO DO NÚCLEO
+// --------------------------------------------------
+
 extern "C"
 JNIEXPORT jstring JNICALL
 Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
@@ -486,14 +951,18 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     closeCore();
 
     if (!path) {
-        return env->NewStringUTF("Caminho do núcleo inválido.");
+        return env->NewStringUTF(
+            "Caminho do núcleo inválido."
+        );
     }
 
     const char* corePath =
         env->GetStringUTFChars(path, nullptr);
 
     if (!corePath) {
-        return env->NewStringUTF("Caminho do núcleo inválido.");
+        return env->NewStringUTF(
+            "Caminho do núcleo inválido."
+        );
     }
 
     dlerror();
@@ -507,8 +976,10 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
 
     if (!coreHandle) {
         const char* error = dlerror();
+
         std::string message = "Erro ao abrir núcleo: ";
         message += error ? error : "desconhecido";
+
         return env->NewStringUTF(message.c_str());
     }
 
@@ -544,6 +1015,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
 
     if (version != RETRO_API_VERSION) {
         closeCore();
+
         return env->NewStringUTF(
             "Versão da API Libretro incompatível."
         );
@@ -557,10 +1029,12 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     coreSetInputState(inputStateCallback);
 
     coreGetSystemInfo(&systemInfo);
+
     coreInit();
     coreInitialized = true;
 
-    std::string result = "Núcleo carregado e inicializado.";
+    std::string result =
+        "Núcleo carregado e inicializado.";
 
     result += "\nAPI Libretro: ";
     result += std::to_string(version);
@@ -578,10 +1052,15 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
         ? systemInfo.valid_extensions : "Não informadas";
 
     result += "\nRenderizador Android: preparado";
+    result += "\nÁudio OpenSL ES: preparado";
     result += "\nCiclo de emulação: preparado";
 
     return env->NewStringUTF(result.c_str());
 }
+
+// --------------------------------------------------
+// CARREGAMENTO DO JOGO
+// --------------------------------------------------
 
 extern "C"
 JNIEXPORT jstring JNICALL
@@ -597,22 +1076,28 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     }
 
     stopEmulation();
+    closeAudio();
 
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
+
         gameLoaded = false;
         gameData.clear();
     }
 
     if (!path) {
-        return env->NewStringUTF("Caminho do jogo inválido.");
+        return env->NewStringUTF(
+            "Caminho do jogo inválido."
+        );
     }
 
     const char* gamePath =
         env->GetStringUTFChars(path, nullptr);
 
     if (!gamePath) {
-        return env->NewStringUTF("Caminho do jogo inválido.");
+        return env->NewStringUTF(
+            "Caminho do jogo inválido."
+        );
     }
 
     retro_game_info gameInfo = {};
@@ -664,22 +1149,36 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     gameLoaded = true;
 
     retro_system_av_info avInfo = {};
+
     coreGetAVInfo(&avInfo);
 
     double fps = avInfo.timing.fps;
+    double sampleRate = avInfo.timing.sample_rate;
+
+    bool audioStarted = initializeAudio(sampleRate);
 
     startEmulation(fps);
 
     std::string result = "Jogo aceito pelo núcleo.";
 
     result += "\nLargura: ";
-    result += std::to_string(avInfo.geometry.base_width);
+    result += std::to_string(
+        avInfo.geometry.base_width
+    );
 
     result += "\nAltura: ";
-    result += std::to_string(avInfo.geometry.base_height);
+    result += std::to_string(
+        avInfo.geometry.base_height
+    );
 
     result += "\nTaxa de quadros: ";
     result += std::to_string(fps);
+
+    result += "\nFrequência de áudio: ";
+    result += std::to_string(sampleRate);
+
+    result += "\nÁudio OpenSL ES: ";
+    result += audioStarted ? "iniciado" : "indisponível";
 
     result += "\nCiclo de emulação: iniciado";
 
