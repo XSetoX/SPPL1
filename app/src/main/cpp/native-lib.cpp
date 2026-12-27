@@ -6,59 +6,50 @@
 #include <cstdarg>
 #include <dlfcn.h>
 #include <android/log.h>
+#include <libretro.h>
 
 #define LOG_TAG "SPPL1-Core"
 
-#define RETRO_ENVIRONMENT_GET_CAN_DUPE 3
-#define RETRO_ENVIRONMENT_GET_LOG_INTERFACE 27
-#define RETRO_ENVIRONMENT_GET_INPUT_BITMASKS 51
-
-using retro_environment_t = bool (*)(unsigned, void*);
-using retro_video_refresh_t = void (*)(const void*, unsigned, unsigned, size_t);
-using retro_audio_sample_t = void (*)(int16_t, int16_t);
-using retro_audio_sample_batch_t = size_t (*)(const int16_t*, size_t);
-using retro_input_poll_t = void (*)();
-using retro_input_state_t = int16_t (*)(unsigned, unsigned, unsigned, unsigned);
-using retro_log_printf_t = void (*)(int, const char*, ...);
-
-struct retro_log_callback {
-    retro_log_printf_t log;
-};
-
-struct retro_system_info {
-    const char* library_name;
-    const char* library_version;
-    const char* valid_extensions;
-    bool need_fullpath;
-    bool block_extract;
-};
-
-using retro_api_version_t = unsigned (*)();
-using retro_set_environment_t = void (*)(retro_environment_t);
-using retro_set_video_refresh_t = void (*)(retro_video_refresh_t);
-using retro_set_audio_sample_t = void (*)(retro_audio_sample_t);
-using retro_set_audio_sample_batch_t = void (*)(retro_audio_sample_batch_t);
-using retro_set_input_poll_t = void (*)(retro_input_poll_t);
-using retro_set_input_state_t = void (*)(retro_input_state_t);
-using retro_init_t = void (*)();
-using retro_deinit_t = void (*)();
-using retro_get_system_info_t = void (*)(retro_system_info*);
+using retro_api_version_fn = unsigned (*)();
+using retro_set_environment_fn = void (*)(retro_environment_t);
+using retro_set_video_fn = void (*)(retro_video_refresh_t);
+using retro_set_audio_fn = void (*)(retro_audio_sample_t);
+using retro_set_audio_batch_fn = void (*)(retro_audio_sample_batch_t);
+using retro_set_input_poll_fn = void (*)(retro_input_poll_t);
+using retro_set_input_state_fn = void (*)(retro_input_state_t);
+using retro_init_fn = void (*)();
+using retro_deinit_fn = void (*)();
+using retro_get_system_info_fn = void (*)(retro_system_info*);
+using retro_load_game_fn = bool (*)(const retro_game_info*);
+using retro_unload_game_fn = void (*)();
+using retro_run_fn = void (*)();
+using retro_get_system_av_info_fn = void (*)(retro_system_av_info*);
 
 static void* coreHandle = nullptr;
 static bool coreInitialized = false;
 
-static retro_api_version_t coreApiVersion = nullptr;
-static retro_set_environment_t coreSetEnvironment = nullptr;
-static retro_set_video_refresh_t coreSetVideo = nullptr;
-static retro_set_audio_sample_t coreSetAudio = nullptr;
-static retro_set_audio_sample_batch_t coreSetAudioBatch = nullptr;
-static retro_set_input_poll_t coreSetInputPoll = nullptr;
-static retro_set_input_state_t coreSetInputState = nullptr;
-static retro_init_t coreInit = nullptr;
-static retro_deinit_t coreDeinit = nullptr;
-static retro_get_system_info_t coreGetSystemInfo = nullptr;
+static retro_api_version_fn coreApiVersion = nullptr;
+static retro_set_environment_fn coreSetEnvironment = nullptr;
+static retro_set_video_fn coreSetVideo = nullptr;
+static retro_set_audio_fn coreSetAudio = nullptr;
+static retro_set_audio_batch_fn coreSetAudioBatch = nullptr;
+static retro_set_input_poll_fn coreSetInputPoll = nullptr;
+static retro_set_input_state_fn coreSetInputState = nullptr;
+static retro_init_fn coreInit = nullptr;
+static retro_deinit_fn coreDeinit = nullptr;
+static retro_get_system_info_fn coreGetSystemInfo = nullptr;
+static retro_load_game_fn coreLoadGame = nullptr;
+static retro_unload_game_fn coreUnloadGame = nullptr;
+static retro_run_fn coreRun = nullptr;
+static retro_get_system_av_info_fn coreGetAVInfo = nullptr;
 
-static void coreLog(int level, const char* format, ...) {
+static bool gameLoaded = false;
+
+static void coreLog(
+    enum retro_log_level level,
+    const char* format,
+    ...
+) {
     va_list args;
     va_start(args, format);
     __android_log_vprint(
@@ -70,7 +61,10 @@ static void coreLog(int level, const char* format, ...) {
     va_end(args);
 }
 
-static bool environmentCallback(unsigned command, void* data) {
+static bool environmentCallback(
+    unsigned command,
+    void* data
+) {
     switch (command) {
         case RETRO_ENVIRONMENT_GET_CAN_DUPE:
             if (data) {
@@ -95,6 +89,17 @@ static bool environmentCallback(unsigned command, void* data) {
             }
             return false;
 
+        case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+            if (data) {
+                auto format =
+                    *static_cast<enum retro_pixel_format*>(data);
+
+                return format == RETRO_PIXEL_FORMAT_0RGB1555 ||
+                       format == RETRO_PIXEL_FORMAT_RGB565 ||
+                       format == RETRO_PIXEL_FORMAT_XRGB8888;
+            }
+            return false;
+
         default:
             return false;
     }
@@ -106,11 +111,14 @@ static void videoCallback(
     unsigned height,
     size_t pitch
 ) {
-    // A imagem será encaminhada ao renderizador numa próxima etapa.
+    // Integração com o renderizador Android será feita depois.
 }
 
-static void audioCallback(int16_t left, int16_t right) {
-    // O áudio será encaminhado ao sistema Android numa próxima etapa.
+static void audioCallback(
+    int16_t left,
+    int16_t right
+) {
+    // Integração com o áudio Android será feita depois.
 }
 
 static size_t audioBatchCallback(
@@ -121,7 +129,7 @@ static size_t audioBatchCallback(
 }
 
 static void inputPollCallback() {
-    // A leitura dos controles será implementada numa próxima etapa.
+    // Controles serão integrados posteriormente.
 }
 
 static int16_t inputStateCallback(
@@ -134,6 +142,12 @@ static int16_t inputStateCallback(
 }
 
 static void closeCore() {
+    if (gameLoaded && coreUnloadGame) {
+        coreUnloadGame();
+    }
+
+    gameLoaded = false;
+
     if (coreInitialized && coreDeinit) {
         coreDeinit();
     }
@@ -156,6 +170,10 @@ static void closeCore() {
     coreInit = nullptr;
     coreDeinit = nullptr;
     coreGetSystemInfo = nullptr;
+    coreLoadGame = nullptr;
+    coreUnloadGame = nullptr;
+    coreRun = nullptr;
+    coreGetAVInfo = nullptr;
 }
 
 extern "C"
@@ -164,7 +182,7 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
     JNIEnv* env,
     jobject
 ) {
-    return env->NewStringUTF("SPPL1 Native Engine 0.3");
+    return env->NewStringUTF("SPPL1 Native Engine 0.4");
 }
 
 extern "C"
@@ -180,18 +198,26 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
         env->GetStringUTFChars(path, nullptr);
 
     if (!corePath) {
-        return env->NewStringUTF("Caminho do núcleo inválido.");
+        return env->NewStringUTF(
+            "Caminho do núcleo inválido."
+        );
     }
 
     dlerror();
-    coreHandle = dlopen(corePath, RTLD_NOW | RTLD_LOCAL);
+
+    coreHandle = dlopen(
+        corePath,
+        RTLD_NOW | RTLD_LOCAL
+    );
 
     env->ReleaseStringUTFChars(path, corePath);
 
     if (!coreHandle) {
         const char* error = dlerror();
+
         std::string message = "Erro ao abrir núcleo: ";
         message += error ? error : "desconhecido";
+
         return env->NewStringUTF(message.c_str());
     }
 
@@ -216,13 +242,18 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     LOAD_FUNCTION(coreInit, "retro_init")
     LOAD_FUNCTION(coreDeinit, "retro_deinit")
     LOAD_FUNCTION(coreGetSystemInfo, "retro_get_system_info")
+    LOAD_FUNCTION(coreLoadGame, "retro_load_game")
+    LOAD_FUNCTION(coreUnloadGame, "retro_unload_game")
+    LOAD_FUNCTION(coreRun, "retro_run")
+    LOAD_FUNCTION(coreGetAVInfo, "retro_get_system_av_info")
 
     #undef LOAD_FUNCTION
 
-    unsigned apiVersion = coreApiVersion();
+    unsigned version = coreApiVersion();
 
-    if (apiVersion != 1) {
+    if (version != RETRO_API_VERSION) {
         closeCore();
+
         return env->NewStringUTF(
             "Versão da API Libretro incompatível."
         );
@@ -235,27 +266,36 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     coreSetInputPoll(inputPollCallback);
     coreSetInputState(inputStateCallback);
 
-    coreInit();
-    coreInitialized = true;
-
     retro_system_info info = {};
 
     coreGetSystemInfo(&info);
 
-    std::string result = "Núcleo inicializado com sucesso!";
+    coreInit();
+    coreInitialized = true;
+
+    std::string result =
+        "Núcleo carregado e inicializado.";
+
     result += "\nAPI Libretro: ";
-    result += std::to_string(apiVersion);
+    result += std::to_string(version);
 
     result += "\nNúcleo: ";
-    result += info.library_name ? info.library_name : "Desconhecido";
+    result += info.library_name
+        ? info.library_name
+        : "Desconhecido";
 
     result += "\nVersão: ";
-    result += info.library_version ? info.library_version : "Desconhecida";
+    result += info.library_version
+        ? info.library_version
+        : "Desconhecida";
 
     result += "\nExtensões: ";
-    result += info.valid_extensions ? info.valid_extensions : "Não informadas";
+    result += info.valid_extensions
+        ? info.valid_extensions
+        : "Não informadas";
 
-    result += "\nCallbacks registrados: 6";
+    result += "\nInterface de carregamento: pronta";
+    result += "\nExecução de jogos: ainda não ativada";
 
     __android_log_print(
         ANDROID_LOG_INFO,
