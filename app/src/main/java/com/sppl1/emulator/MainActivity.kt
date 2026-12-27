@@ -1,5 +1,6 @@
+
 package com.sppl1.emulator
-import androidx.compose.foundation.lazy.items
+
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -8,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -25,16 +27,28 @@ private val Purple = Color(0xFF7957FF)
 private val White = Color(0xFFF4F4FF)
 
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        init {
+            System.loadLibrary("sppl1")
+        }
+    }
+
+    external fun nativeGetVersion(): String
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val engineVersion = nativeGetVersion()
+
         setContent {
-            SPPL1App()
+            SPPL1App(engineVersion)
         }
     }
 }
 
 @Composable
-fun SPPL1App() {
+fun SPPL1App(engineVersion: String) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var games by remember { mutableStateOf(listOf<String>()) }
 
@@ -57,21 +71,21 @@ fun SPPL1App() {
         Scaffold(
             containerColor = Background,
             bottomBar = {
-                NavigationBar(
-                    containerColor = Panel
-                ) {
-                    val items = listOf(
+                NavigationBar(containerColor = Panel) {
+                    val navigationItems = listOf(
                         "Jogos" to Icons.Default.SportsEsports,
                         "Online" to Icons.Default.Public,
                         "Tradução" to Icons.Default.Translate,
                         "Ajustes" to Icons.Default.Settings
                     )
 
-                    items.forEachIndexed { index, item ->
+                    navigationItems.forEachIndexed { index, item ->
                         NavigationBarItem(
                             selected = selectedTab == index,
                             onClick = { selectedTab = index },
-                            icon = { Icon(item.second, contentDescription = item.first) },
+                            icon = {
+                                Icon(item.second, contentDescription = item.first)
+                            },
                             label = { Text(item.first) }
                         )
                     }
@@ -84,15 +98,17 @@ fun SPPL1App() {
                     .padding(padding)
                     .padding(20.dp)
             ) {
-                Text(
-                    "SPPL1",
-                    color = White,
-                    fontSize = 30.sp
-                )
+                Text("SPPL1", color = White, fontSize = 30.sp)
 
                 Text(
                     "PLAYSTATION EMULATOR",
                     color = Purple,
+                    fontSize = 11.sp
+                )
+
+                Text(
+                    engineVersion,
+                    color = Color.LightGray,
                     fontSize = 11.sp
                 )
 
@@ -128,7 +144,7 @@ fun SPPL1App() {
                             )
                         } else {
                             LazyColumn {
-                                items(games.size) { index ->
+                                items(games) { game ->
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -138,7 +154,7 @@ fun SPPL1App() {
                                         )
                                     ) {
                                         Text(
-                                            games[index],
+                                            game,
                                             color = White,
                                             modifier = Modifier.padding(16.dp)
                                         )
