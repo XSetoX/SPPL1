@@ -4,11 +4,17 @@ name: Build PCSX-ReARMed Android Core
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Baixar projeto SPPL1
+        uses: actions/checkout@v4
+
       - name: Baixar PCSX-ReARMed
         run: |
           git clone --depth 1 --recurse-submodules https://github.com/libretro/pcsx_rearmed.git pcsx
@@ -23,16 +29,31 @@ jobs:
           cd pcsx/jni
           ndk-build -j2 APP_ABI="arm64-v8a armeabi-v7a x86 x86_64" APP_PLATFORM=android-23
 
-      - name: Localizar bibliotecas compiladas
+      - name: Instalar núcleos no SPPL1
         run: |
-          echo "Procurando arquivos libretro.so..."
-          find pcsx -type f -name "libretro.so" -print
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            src="$(find pcsx -type f -path "*/$abi/libretro.so" -print -quit)"
+            if [ -z "$src" ]; then
+              echo "Núcleo não encontrado: $abi"
+              exit 1
+            fi
+            mkdir -p "app/src/main/jniLibs/$abi"
+            cp "$src" "app/src/main/jniLibs/$abi/libretro.so"
+          done
 
-      - name: Salvar bibliotecas compiladas
+      - name: Salvar núcleos no GitHub
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/jniLibs/
+          if ! git diff --cached --quiet; then
+            git commit -m "Add PCSX-ReARMed Android cores"
+            git push
+          fi
+
+      - name: Salvar artefatos
         uses: actions/upload-artifact@v4
         with:
           name: SPPL1-PCSX-ReARMed
-          path: |
-            pcsx/libs/*/libretro.so
-            pcsx/jni/libs/*/libretro.so
+          path: pcsx/jni/libs/*/libretro.so
           if-no-files-found: error
