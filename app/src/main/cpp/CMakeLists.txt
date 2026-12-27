@@ -2,17 +2,35 @@ cmake_minimum_required(VERSION 3.22.1)
 
 project(SPPL1)
 
+include(FetchContent)
+
+FetchContent_Declare(
+    libretro_headers
+    GIT_REPOSITORY https://github.com/libretro/libretro-common.git
+    GIT_TAG master
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_MakeAvailable(libretro_headers)
+
 add_library(
     sppl1
     SHARED
     native-lib.cpp
 )
 
-find_library(log-lib log)
-find_library(dl-lib dl)
+target_include_directories(
+    sppl1
+    PRIVATE
+    ${libretro_headers_SOURCE_DIR}/include
+)
+
+find_library(
+    log-lib
+    log
+)
 
 target_link_libraries(
     sppl1
     ${log-lib}
-    ${dl-lib}
 )
