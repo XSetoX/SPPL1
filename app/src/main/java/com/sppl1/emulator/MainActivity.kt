@@ -15,8 +15,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -77,7 +77,6 @@ class MainActivity : ComponentActivity() {
     }
 
     external fun nativeGetVersion(): String
-
     external fun nativeGetVideoGeometry(): IntArray
 
     external fun nativeSetDirectories(
@@ -87,9 +86,7 @@ class MainActivity : ComponentActivity() {
     ): String
 
     external fun nativeSetSurface(surface: Surface?): String
-
     external fun nativeLoadCore(path: String): String
-
     external fun nativeLoadGame(path: String): String
 
     external fun nativeSetButtonState(
@@ -200,11 +197,7 @@ fun VirtualButton(
             },
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            label,
-            color = White,
-            fontSize = 17.sp
-        )
+        Text(label, color = White, fontSize = 17.sp)
     }
 }
 
@@ -215,10 +208,7 @@ fun VirtualControls(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Panel,
-                RoundedCornerShape(18.dp)
-            )
+            .background(Panel, RoundedCornerShape(18.dp))
             .padding(12.dp)
     ) {
         Row(
@@ -226,16 +216,12 @@ fun VirtualControls(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 VirtualButton("L1", Pad.L, setButton, size = 48)
                 VirtualButton("L2", Pad.L2, setButton, size = 48)
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 VirtualButton("R2", Pad.R2, setButton, size = 48)
                 VirtualButton("R1", Pad.R, setButton, size = 48)
             }
@@ -248,14 +234,10 @@ fun VirtualControls(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 VirtualButton("↑", Pad.UP, setButton, size = 54)
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     VirtualButton("←", Pad.LEFT, setButton, size = 54)
                     Spacer(Modifier.width(4.dp))
                     VirtualButton("↓", Pad.DOWN, setButton, size = 54)
@@ -264,19 +246,13 @@ fun VirtualControls(
                 }
             }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     VirtualButton("△", Pad.X, setButton, size = 52)
                     VirtualButton("○", Pad.B, setButton, size = 52)
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     VirtualButton("□", Pad.Y, setButton, size = 52)
                     VirtualButton("✕", Pad.A, setButton, size = 52)
                 }
@@ -291,9 +267,7 @@ fun VirtualControls(
             verticalAlignment = Alignment.CenterVertically
         ) {
             VirtualButton("SELECT", Pad.SELECT, setButton, size = 54)
-
             Spacer(Modifier.width(28.dp))
-
             VirtualButton("START", Pad.START, setButton, size = 54)
         }
     }
@@ -335,25 +309,17 @@ fun VideoScreen(
             val videoWidth = minOf(maxWidth, widthByHeight)
             val videoHeight = videoWidth / aspect
 
-            Modifier.size(
-                width = videoWidth,
-                height = videoHeight
-            )
+            Modifier.size(videoWidth, videoHeight)
         }
 
         AndroidView(
             factory = { viewContext ->
                 SurfaceView(viewContext).apply {
-                    setBackgroundColor(
-                        android.graphics.Color.BLACK
-                    )
+                    setBackgroundColor(android.graphics.Color.BLACK)
 
                     holder.addCallback(
                         object : SurfaceHolder.Callback {
-
-                            override fun surfaceCreated(
-                                holder: SurfaceHolder
-                            ) {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
                                 setSurface(holder.surface)
                             }
 
@@ -366,9 +332,7 @@ fun VideoScreen(
                                 setSurface(holder.surface)
                             }
 
-                            override fun surfaceDestroyed(
-                                holder: SurfaceHolder
-                            ) {
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
                                 setSurface(null)
                             }
                         }
@@ -387,9 +351,7 @@ fun DisplaySettings(
     originalWidth: Int,
     originalHeight: Int
 ) {
-    var expanded by remember {
-        mutableStateOf(false)
-    }
+    var expanded by remember { mutableStateOf(false) }
 
     val resolutionDescription = if (
         originalWidth > 0 && originalHeight > 0
@@ -402,17 +364,10 @@ fun DisplaySettings(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Panel,
-                RoundedCornerShape(18.dp)
-            )
+            .background(Panel, RoundedCornerShape(18.dp))
             .padding(18.dp)
     ) {
-        Text(
-            "Configurações de vídeo",
-            color = White,
-            fontSize = 21.sp
-        )
+        Text("Configurações de vídeo", color = White, fontSize = 21.sp)
 
         Spacer(Modifier.height(8.dp))
 
@@ -424,28 +379,17 @@ fun DisplaySettings(
 
         Spacer(Modifier.height(18.dp))
 
-        Text(
-            "Proporção da tela",
-            color = White,
-            fontSize = 15.sp
-        )
+        Text("Proporção da tela", color = White, fontSize = 15.sp)
 
         Spacer(Modifier.height(8.dp))
 
         Box {
             OutlinedButton(
-                onClick = {
-                    expanded = true
-                },
+                onClick = { expanded = true },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    ratio,
-                    color = White
-                )
-
+                Text(ratio, color = White)
                 Spacer(Modifier.weight(1f))
-
                 Icon(
                     Icons.Default.ArrowDropDown,
                     contentDescription = "Selecionar proporção"
@@ -454,15 +398,11 @@ fun DisplaySettings(
 
             DropdownMenu(
                 expanded = expanded,
-                onDismissRequest = {
-                    expanded = false
-                }
+                onDismissRequest = { expanded = false }
             ) {
                 screenRatios.forEach { option ->
                     DropdownMenuItem(
-                        text = {
-                            Text(option)
-                        },
+                        text = { Text(option) },
                         onClick = {
                             onRatioChange(option)
                             expanded = false
@@ -486,18 +426,11 @@ fun DisplaySettings(
             when (ratio) {
                 "Original" ->
                     "Usa a proporção original do jogo. Resolução detectada: $resolutionDescription"
-
-                "16:9" ->
-                    "Formato widescreen."
-
-                "16:10" ->
-                    "Formato intermediário."
-
+                "16:9" -> "Formato widescreen."
+                "16:10" -> "Formato intermediário."
                 "Esticar" ->
                     "A imagem ocupará toda a largura e poderá ficar distorcida."
-
-                else ->
-                    "Formato clássico de televisão e jogos de PS1."
+                else -> "Formato clássico de televisão e jogos de PS1."
             },
             color = Color.LightGray,
             fontSize = 13.sp
@@ -529,13 +462,8 @@ fun SPPL1App(
         )
     }
 
-    var videoWidth by remember {
-        mutableIntStateOf(0)
-    }
-
-    var videoHeight by remember {
-        mutableIntStateOf(0)
-    }
+    var videoWidth by remember { mutableIntStateOf(0) }
+    var videoHeight by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -547,7 +475,7 @@ fun SPPL1App(
                     videoHeight = dimensions[1]
                 }
             } catch (_: Exception) {
-                // A leitura será repetida no próximo ciclo.
+                // Tenta novamente no próximo ciclo.
             }
 
             delay(250)
@@ -558,34 +486,15 @@ fun SPPL1App(
         Handler(Looper.getMainLooper())
     }
 
-    var selectedTab by remember {
-        mutableIntStateOf(0)
-    }
-
-    var games by remember {
-        mutableStateOf(listOf<File>())
-    }
-
-    var importStatus by remember {
-        mutableStateOf("")
-    }
-
-    var gameStatus by remember {
-        mutableStateOf("Nenhum jogo carregado.")
-    }
-
-    var importing by remember {
-        mutableStateOf(false)
-    }
-
-    var loadingGame by remember {
-        mutableStateOf(false)
-    }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var games by remember { mutableStateOf(listOf<File>()) }
+    var importStatus by remember { mutableStateOf("") }
+    var gameStatus by remember { mutableStateOf("Nenhum jogo carregado.") }
+    var importing by remember { mutableStateOf(false) }
+    var loadingGame by remember { mutableStateOf(false) }
 
     val gamesDirectory = remember {
-        File(context.filesDir, "games").apply {
-            mkdirs()
-        }
+        File(context.filesDir, "games").apply { mkdirs() }
     }
 
     LaunchedEffect(Unit) {
@@ -598,7 +507,6 @@ fun SPPL1App(
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-
         if (uri != null) {
             importing = true
             importStatus = "Importando jogo..."
@@ -621,8 +529,7 @@ fun SPPL1App(
                             )
 
                             if (index >= 0) {
-                                fileName = cursor.getString(index)
-                                    ?: fileName
+                                fileName = cursor.getString(index) ?: fileName
                             }
                         }
                     }
@@ -632,18 +539,13 @@ fun SPPL1App(
                         "_"
                     )
 
-                    val destination = File(
-                        gamesDirectory,
-                        fileName
-                    )
+                    val destination = File(gamesDirectory, fileName)
 
                     resolver.openInputStream(uri)?.use { input ->
                         destination.outputStream().use { output ->
                             input.copyTo(output)
                         }
-                    } ?: throw Exception(
-                        "Não foi possível abrir o arquivo."
-                    )
+                    } ?: throw Exception("Não foi possível abrir o arquivo.")
 
                     mainHandler.post {
                         games = gamesDirectory.listFiles()
@@ -654,11 +556,9 @@ fun SPPL1App(
                         importStatus = "Jogo importado com sucesso!"
                         importing = false
                     }
-
                 } catch (error: Exception) {
                     mainHandler.post {
-                        importStatus =
-                            "Erro ao importar: ${error.message}"
+                        importStatus = "Erro ao importar: ${error.message}"
                         importing = false
                     }
                 }
@@ -687,18 +587,14 @@ fun SPPL1App(
                     navigationItems.forEachIndexed { index, item ->
                         NavigationBarItem(
                             selected = selectedTab == index,
-                            onClick = {
-                                selectedTab = index
-                            },
+                            onClick = { selectedTab = index },
                             icon = {
                                 Icon(
                                     item.second,
                                     contentDescription = item.first
                                 )
                             },
-                            label = {
-                                Text(item.first)
-                            }
+                            label = { Text(item.first) }
                         )
                     }
                 }
@@ -709,13 +605,10 @@ fun SPPL1App(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .verticalScroll(rememberScrollState())
                     .padding(20.dp)
             ) {
-                Text(
-                    "SPPL1",
-                    color = White,
-                    fontSize = 30.sp
-                )
+                Text("SPPL1", color = White, fontSize = 30.sp)
 
                 Text(
                     "PLAYSTATION EMULATOR",
@@ -738,7 +631,6 @@ fun SPPL1App(
                 Spacer(Modifier.height(20.dp))
 
                 when (selectedTab) {
-
                     0 -> {
                         Text(
                             "Tela do emulador",
@@ -776,23 +668,14 @@ fun SPPL1App(
                             enabled = !importing && !loadingGame,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(
-                                Icons.Default.Add,
-                                contentDescription = null
-                            )
-
+                            Icon(Icons.Default.Add, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-
                             Text("Adicionar jogo")
                         }
 
                         if (importStatus.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
-
-                            Text(
-                                importStatus,
-                                color = Color.LightGray
-                            )
+                            Text(importStatus, color = Color.LightGray)
                         }
 
                         Spacer(Modifier.height(12.dp))
@@ -803,9 +686,7 @@ fun SPPL1App(
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp)
-                            ) {
+                            Column(Modifier.padding(14.dp)) {
                                 Text(
                                     "Estado do jogo",
                                     color = White,
@@ -834,11 +715,8 @@ fun SPPL1App(
                                 color = Color.LightGray
                             )
                         } else {
-                            LazyColumn {
-                                items(
-                                    games,
-                                    key = { it.absolutePath }
-                                ) { game ->
+                            Column {
+                                games.forEach { game ->
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -850,10 +728,7 @@ fun SPPL1App(
                                         Column(
                                             modifier = Modifier.padding(16.dp)
                                         ) {
-                                            Text(
-                                                game.name,
-                                                color = White
-                                            )
+                                            Text(game.name, color = White)
 
                                             Text(
                                                 String.format(
@@ -874,9 +749,7 @@ fun SPPL1App(
 
                                                     Thread {
                                                         val result = try {
-                                                            loadGame(
-                                                                game.absolutePath
-                                                            )
+                                                            loadGame(game.absolutePath)
                                                         } catch (error: Exception) {
                                                             "Erro: ${error.message}"
                                                         }
@@ -896,7 +769,6 @@ fun SPPL1App(
                                                 )
 
                                                 Spacer(Modifier.width(8.dp))
-
                                                 Text("Carregar jogo")
                                             }
                                         }
@@ -931,6 +803,8 @@ fun SPPL1App(
                         )
                     }
                 }
+
+                Spacer(Modifier.height(24.dp))
             }
         }
     }
@@ -944,23 +818,13 @@ fun PlaceholderPage(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Panel,
-                RoundedCornerShape(16.dp)
-            )
+            .background(Panel, RoundedCornerShape(16.dp))
             .padding(20.dp)
     ) {
-        Text(
-            title,
-            color = White,
-            fontSize = 21.sp
-        )
+        Text(title, color = White, fontSize = 21.sp)
 
         Spacer(Modifier.height(12.dp))
 
-        Text(
-            description,
-            color = Color.LightGray
-        )
+        Text(description, color = Color.LightGray)
     }
 }
