@@ -4,6 +4,9 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdarg>
+#include <vector>
+#include <fstream>
+#include <iterator>
 #include <dlfcn.h>
 #include <android/log.h>
 #include <libretro.h>
@@ -27,6 +30,7 @@ using retro_get_system_av_info_fn = void (*)(retro_system_av_info*);
 
 static void* coreHandle = nullptr;
 static bool coreInitialized = false;
+static bool gameLoaded = false;
 
 static retro_api_version_fn coreApiVersion = nullptr;
 static retro_set_environment_fn coreSetEnvironment = nullptr;
@@ -43,7 +47,8 @@ static retro_unload_game_fn coreUnloadGame = nullptr;
 static retro_run_fn coreRun = nullptr;
 static retro_get_system_av_info_fn coreGetAVInfo = nullptr;
 
-static bool gameLoaded = false;
+static retro_system_info systemInfo = {};
+static std::vector<uint8_t> gameData;
 
 static void coreLog(
     enum retro_log_level level,
@@ -66,6 +71,7 @@ static bool environmentCallback(
     void* data
 ) {
     switch (command) {
+
         case RETRO_ENVIRONMENT_GET_CAN_DUPE:
             if (data) {
                 *static_cast<bool*>(data) = true;
@@ -111,14 +117,14 @@ static void videoCallback(
     unsigned height,
     size_t pitch
 ) {
-    // Integração com o renderizador Android será feita depois.
+    // O envio dos quadros ao renderizador Android será integrado depois.
 }
 
 static void audioCallback(
     int16_t left,
     int16_t right
 ) {
-    // Integração com o áudio Android será feita depois.
+    // O áudio Android será integrado depois.
 }
 
 static size_t audioBatchCallback(
@@ -129,7 +135,7 @@ static size_t audioBatchCallback(
 }
 
 static void inputPollCallback() {
-    // Controles serão integrados posteriormente.
+    // Controles serão integrados depois.
 }
 
 static int16_t inputStateCallback(
@@ -142,11 +148,13 @@ static int16_t inputStateCallback(
 }
 
 static void closeCore() {
+
     if (gameLoaded && coreUnloadGame) {
         coreUnloadGame();
     }
 
     gameLoaded = false;
+    gameData.clear();
 
     if (coreInitialized && coreDeinit) {
         coreDeinit();
@@ -174,6 +182,8 @@ static void closeCore() {
     coreUnloadGame = nullptr;
     coreRun = nullptr;
     coreGetAVInfo = nullptr;
+
+    systemInfo = {};
 }
 
 extern "C"
@@ -182,7 +192,7 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
     JNIEnv* env,
     jobject
 ) {
-    return env->NewStringUTF("SPPL1 Native Engine 0.4");
+    return env->NewStringUTF("SPPL1 Native Engine 0.5");
 }
 
 extern "C"
@@ -198,9 +208,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
         env->GetStringUTFChars(path, nullptr);
 
     if (!corePath) {
-        return env->NewStringUTF(
-            "Caminho do núcleo inválido."
-        );
+        return env->NewStringUTF("Caminho do núcleo inválido.");
     }
 
     dlerror();
@@ -266,43 +274,130 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     coreSetInputPoll(inputPollCallback);
     coreSetInputState(inputStateCallback);
 
-    retro_system_info info = {};
-
-    coreGetSystemInfo(&info);
+    coreGetSystemInfo(&systemInfo);
 
     coreInit();
     coreInitialized = true;
 
-    std::string result =
-        "Núcleo carregado e inicializado.";
+    std::string result = "Núcleo carregado e inicializado.";
 
     result += "\nAPI Libretro: ";
     result += std::to_string(version);
 
     result += "\nNúcleo: ";
-    result += info.library_name
-        ? info.library_name
+    result += systemInfo.library_name
+        ? systemInfo.library_name
         : "Desconhecido";
 
     result += "\nVersão: ";
-    result += info.library_version
-        ? info.library_version
+    result += systemInfo.library_version
+        ? systemInfo.library_version
         : "Desconhecida";
 
     result += "\nExtensões: ";
-    result += info.valid_extensions
-        ? info.valid_extensions
+    result += systemInfo.valid_extensions
+        ? systemInfo.valid_extensions
         : "Não informadas";
 
-    result += "\nInterface de carregamento: pronta";
-    result += "\nExecução de jogos: ainda não ativada";
+    result += "\nCarregamento de jogos: preparado";
 
-    __android_log_print(
-        ANDROID_LOG_INFO,
-        LOG_TAG,
-        "%s",
-        result.c_str()
-    );
+    return env->NewStringUTF(result.c_str());
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
+    JNIEnv* env,
+    jobject,
+    jstring path
+) {
+    if (!coreInitialized || !coreLoadGame) {
+        return env->NewStringUTF(
+            "O núcleo ainda não foi inicializado."
+        );
+    }
+
+    if (gameLoaded && coreUnloadGame) {
+        coreUnloadGame();
+        gameLoaded = false;
+        gameData.clear();
+    }
+
+    const char* gamePath =
+        env->GetStringUTFChars(path, nullptr);
+
+    if (!gamePath) {
+        return env->NewStringUTF(
+            "Caminho do jogo inválido."
+        );
+    }
+
+    retro_game_info gameInfo = {};
+
+    gameInfo.path = gamePath;
+
+    if (!systemInfo.need_fullpath) {
+
+        std::ifstream file(
+            gamePath,
+            std::ios::binary
+        );
+
+        if (!file) {
+            env->ReleaseStringUTFChars(path, gamePath);
+
+            return env->NewStringUTF(
+                "Não foi possível abrir o arquivo do jogo."
+            );
+        }
+
+        gameData.assign(
+            std::istreambuf_iterator<char>(file),
+            std::istreambuf_iterator<char>()
+        );
+
+        if (gameData.empty()) {
+            env->ReleaseStringUTFChars(path, gamePath);
+
+            return env->NewStringUTF(
+                "O arquivo do jogo está vazio."
+            );
+        }
+
+        gameInfo.data = gameData.data();
+        gameInfo.size = gameData.size();
+    }
+
+    bool success = coreLoadGame(&gameInfo);
+
+    env->ReleaseStringUTFChars(path, gamePath);
+
+    if (!success) {
+        gameData.clear();
+
+        return env->NewStringUTF(
+            "O núcleo recusou o arquivo do jogo."
+        );
+    }
+
+    gameLoaded = true;
+
+    retro_system_av_info avInfo = {};
+
+    coreGetAVInfo(&avInfo);
+
+    std::string result = "Jogo aceito pelo núcleo.";
+
+    result += "\nLargura: ";
+    result += std::to_string(avInfo.geometry.base_width);
+
+    result += "\nAltura: ";
+    result += std::to_string(avInfo.geometry.base_height);
+
+    result += "\nTaxa de quadros: ";
+    result += std::to_string(avInfo.timing.fps);
+
+    result += "\nExecução dos quadros: ainda não iniciada";
 
     return env->NewStringUTF(result.c_str());
 }
