@@ -72,6 +72,31 @@ fun SPPL1App(
         Handler(Looper.getMainLooper())
     }
 
+    // Pastas internas do emulador
+    val systemDirectory = remember {
+        File(context.filesDir, "system").apply {
+            mkdirs()
+        }
+    }
+
+    val savesDirectory = remember {
+        File(context.filesDir, "saves").apply {
+            mkdirs()
+        }
+    }
+
+    val statesDirectory = remember {
+        File(context.filesDir, "states").apply {
+            mkdirs()
+        }
+    }
+
+    val directoriesReady = remember {
+        systemDirectory.isDirectory &&
+        savesDirectory.isDirectory &&
+        statesDirectory.isDirectory
+    }
+
     var selectedTab by remember {
         mutableIntStateOf(0)
     }
@@ -188,7 +213,6 @@ fun SPPL1App(
             surface = Panel
         )
     ) {
-
         Scaffold(
             containerColor = Background,
 
@@ -203,7 +227,6 @@ fun SPPL1App(
                     )
 
                     navigationItems.forEachIndexed { index, item ->
-
                         NavigationBarItem(
                             selected = selectedTab == index,
                             onClick = {
@@ -222,7 +245,6 @@ fun SPPL1App(
                     }
                 }
             }
-
         ) { padding ->
 
             Column(
@@ -256,6 +278,20 @@ fun SPPL1App(
                     fontSize = 11.sp
                 )
 
+                Text(
+                    if (directoriesReady) {
+                        "Pastas internas: prontas"
+                    } else {
+                        "Erro ao criar pastas internas."
+                    },
+                    color = if (directoriesReady) {
+                        Color(0xFF70DDA0)
+                    } else {
+                        Color.Red
+                    },
+                    fontSize = 12.sp
+                )
+
                 Spacer(
                     modifier = Modifier.height(28.dp)
                 )
@@ -263,7 +299,6 @@ fun SPPL1App(
                 when (selectedTab) {
 
                     0 -> {
-
                         Text(
                             "Minha biblioteca",
                             color = White,
@@ -353,7 +388,6 @@ fun SPPL1App(
                         } else {
 
                             LazyColumn {
-
                                 items(
                                     games,
                                     key = { it.absolutePath }
@@ -363,7 +397,6 @@ fun SPPL1App(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(vertical = 5.dp),
-
                                         colors = CardDefaults.cardColors(
                                             containerColor = Panel
                                         )
@@ -372,7 +405,6 @@ fun SPPL1App(
                                         Column(
                                             modifier = Modifier.padding(16.dp)
                                         ) {
-
                                             Text(
                                                 game.name,
                                                 color = White
