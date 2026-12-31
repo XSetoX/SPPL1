@@ -169,6 +169,7 @@ class MainActivity : ComponentActivity() {
     external fun nativeResetCheats()
     external fun nativeSetCoreOption(key: String, value: String): Boolean
     external fun nativeStopGame(): String
+    external fun nativeFlushSaveRam(): String
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -216,6 +217,12 @@ class MainActivity : ComponentActivity() {
                 setCoreOption = ::nativeSetCoreOption
             )
         }
+    }
+
+    override fun onStop() {
+        // Grava o cartão de memória também quando o app vai para segundo plano.
+        try { nativeFlushSaveRam() } catch (_: Exception) { }
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -766,11 +773,8 @@ private fun GameplayControls(
                 },
                 onDrag = { dx, dy ->
                     if (editMode) {
-                        onPositionChange(
-                            spec.id,
-                            (position.first + dx / widthPx).coerceIn(0.03f, 0.97f),
-                            (position.second + dy / heightPx).coerceIn(0.06f, 0.94f)
-                        )
+                        // Envia deltas; o pai acumula sobre a posição mais recente.
+                        onPositionChange(spec.id, dx / widthPx, dy / heightPx)
                     }
                 }
             )
@@ -781,12 +785,29 @@ private fun GameplayControls(
 @Composable
 private fun VideoSurface(
     setSurface: (Surface?) -> String,
+    aspectRatio: Float,
     modifier: Modifier = Modifier
 ) {
-    AndroidView(
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        val safeRatio = aspectRatio.coerceIn(0.75f, 2.4f)
+        val availableRatio = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
+        val viewWidth: androidx.compose.ui.unit.Dp
+        val viewHeight: androidx.compose.ui.unit.Dp
+        if (availableRatio > safeRatio) {
+            viewHeight = maxHeight
+            viewWidth = maxHeight * safeRatio
+        } else {
+            viewWidth = maxWidth
+            viewHeight = maxWidth / safeRatio
+        }
+        AndroidView(
         factory = { viewContext ->
             TextureView(viewContext).apply {
-                isOpaque = true
+                // Permite que os controles Compose sejam desenhados por cima do vídeo.
+                isOpaque = false
                 surfaceTextureListener =
                     object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(
@@ -823,8 +844,9 @@ private fun VideoSurface(
                     }
             }
         },
-        modifier = modifier
-    )
+        modifier = Modifier.width(viewWidth).height(viewHeight)
+        )
+    }
 }
 
 @Composable
@@ -1317,21 +1339,30 @@ private fun SPPL1App(
                     .fillMaxSize()
                     .background(Color.Black)
             ) {
+                val selectedAspect = when (ratio) {
+                    "4:3" -> 4f / 3f
+                    "16:9" -> 16f / 9f
+                    "16:10" -> 16f / 10f
+                    "Esticar" -> 2.4f
+                    else -> if (videoWidth > 0 && videoHeight > 0) videoWidth.toFloat() / videoHeight.toFloat() else 4f / 3f
+                }
                 VideoSurface(
                     setSurface = setSurface,
-                    modifier = Modifier.fillMaxSize().zIndex(0f)
+                    aspectRatio = selectedAspect,
+                    modifier = Modifier.fillMaxSize().zIndex(-1f)
                 )
 
                 GameplayControls(
-                    modifier = Modifier.fillMaxSize().zIndex(1f),
+                    modifier = Modifier.fillMaxSize().zIndex(2f),
                     setButton = setButton,
                     positions = controlPositions,
                     controlSize = controlSize,
                     editMode = editingControls,
                     onPositionChange = { id, x, y ->
                         // Use the latest stored position, not the position captured when dragging began.
-                        val safeX = x.coerceIn(0.03f, 0.97f)
-                        val safeY = y.coerceIn(0.06f, 0.94f)
+                        val current = controlPositions[id] ?: (0.5f to 0.5f)
+                        val safeX = (current.first + x).coerceIn(0.03f, 0.97f)
+                        val safeY = (current.second + y).coerceIn(0.06f, 0.94f)
                         controlPositions[id] = safeX to safeY
                         preferences.edit()
                             .putFloat("control_x_" + id, safeX)
@@ -1346,7 +1377,7 @@ private fun SPPL1App(
                         .padding(6.dp)
                         .background(Color(0x99090B16), RoundedCornerShape(28.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
-                        .zIndex(5f),
+                        .zIndex(10f),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
