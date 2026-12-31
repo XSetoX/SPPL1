@@ -36,6 +36,7 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import java.io.File
@@ -98,8 +99,8 @@ class MainActivity : ComponentActivity() {
     )
 
     private fun controllerButton(keyCode: Int): Int = when (keyCode) {
-        KeyEvent.KEYCODE_BUTTON_A -> Pad.A
-        KeyEvent.KEYCODE_BUTTON_B -> Pad.B
+        KeyEvent.KEYCODE_BUTTON_A -> Pad.B
+        KeyEvent.KEYCODE_BUTTON_B -> Pad.A
         KeyEvent.KEYCODE_BUTTON_X -> Pad.Y
         KeyEvent.KEYCODE_BUTTON_Y -> Pad.X
         KeyEvent.KEYCODE_BUTTON_L1 -> Pad.L
@@ -474,7 +475,13 @@ private fun VirtualButton(
             },
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = White, fontSize = 16.sp)
+        if (label == "START") {
+            Icon(Icons.Default.PlayArrow, contentDescription = "Start", tint = White, modifier = Modifier.size(21.dp))
+        } else if (label == "SELECT") {
+            Icon(Icons.Default.MoreHoriz, contentDescription = "Select", tint = White, modifier = Modifier.size(21.dp))
+        } else {
+            Text(label, color = White, fontSize = 16.sp)
+        }
     }
 }
 
@@ -519,11 +526,11 @@ private fun GameplayControls(
                 Spacer(Modifier.height(7.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     VirtualButton("△", Pad.X, setButton, 44)
-                    VirtualButton("○", Pad.B, setButton, 44)
+                    VirtualButton("○", Pad.A, setButton, 44)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     VirtualButton("□", Pad.Y, setButton, 44)
-                    VirtualButton("✕", Pad.A, setButton, 44)
+                    VirtualButton("✕", Pad.B, setButton, 44)
                 }
             }
         }
@@ -1042,18 +1049,19 @@ private fun SPPL1App(
             ) {
                 VideoSurface(
                     setSurface = setSurface,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().zIndex(0f)
                 )
 
                 GameplayControls(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().zIndex(1f),
                     setButton = setButton
                 )
 
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp),
+                        .padding(8.dp)
+                        .zIndex(2f),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     IconButton(
@@ -1086,7 +1094,7 @@ private fun SPPL1App(
 
                 if (paused) {
                     Box(
-                        modifier = Modifier.fillMaxSize().background(Color(0xD9090B16)),
+                        modifier = Modifier.fillMaxSize().background(Color(0xD9090B16)).zIndex(3f),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(
