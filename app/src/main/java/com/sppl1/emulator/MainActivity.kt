@@ -1490,6 +1490,17 @@ private fun SPPL1App(
                                 Icon(Icons.Default.FolderOpen, contentDescription = null)
                                 Spacer(Modifier.width(8.dp)); Text("Carregar estado")
                             }
+                            OutlinedButton(onClick = {
+                                pauseMessage = "Gravando cartão de memória..."
+                                Thread {
+                                    val result = try { activity.nativeFlushSaveRam() }
+                                    catch (error: Exception) { "Falha ao salvar cartão: ${error.message}" }
+                                    activity.runOnUiThread { pauseMessage = result }
+                                }.start()
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.Save, contentDescription = null)
+                                Spacer(Modifier.width(8.dp)); Text("Salvar cartão de memória")
+                            }
                             HorizontalDivider(color = Color.DarkGray)
                             Text("Controles virtuais", color = White, fontSize = 18.sp)
                             Text("Tamanho dos botões: " + controlSize + " dp", color = Color.LightGray, fontSize = 12.sp)
