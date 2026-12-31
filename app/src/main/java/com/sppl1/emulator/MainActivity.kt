@@ -272,7 +272,7 @@ private fun scanGames(directory: File): List<GameEntry> {
         if (parent == null || reference.isBlank()) return null
         val cleaned = reference.trim().trim('"').replace('\\', File.separatorChar)
         val candidate = File(parent, cleaned)
-        return candidate.takeIf { it.isFile }
+        return candidate.takeIf { it.isFile && it.length() > 0L }
     }
 
     val cueReferenced = mutableSetOf<String>()
@@ -358,9 +358,8 @@ private fun scanGames(directory: File): List<GameEntry> {
             if (extension !in supportedStandalone) return@forEach
             if (path in cueReferenced || path in playlistReferenced) return@forEach
             if (extension == "img" && path in ccdImages) return@forEach
-
-            // Se o disco já está agrupado por CUE, não exibe a faixa BIN separadamente.
-            if (extension == "bin" && path in cueReferenced) return@forEach
+            // Ignora arquivos vazios ou pequenos demais para serem discos de PS1.
+            if (file.length() < 128L * 1024L) return@forEach
 
             add(GameEntry(file, file.nameWithoutExtension.ifBlank { file.name }))
         }
@@ -869,6 +868,8 @@ private fun SPPL1App(
 
         loadingGame = true
         gameStatus = "Carregando ${game.title}..."
+        activity.requestedOrientation =
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
 
         Thread {
             val result = try {
@@ -880,19 +881,17 @@ private fun SPPL1App(
             activity.runOnUiThread {
                 loadingGame = false
                 gameStatus = result
-
                 if (result.startsWith("Jogo aceito pelo núcleo")) {
                     selectedGame = game
                     paused = false
                     gameplay = true
-
+                } else {
                     activity.requestedOrientation =
-                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 }
             }
         }.start()
     }
-
     BackHandler(enabled = gameplay) {
         if (paused) {
             setPaused(false)
