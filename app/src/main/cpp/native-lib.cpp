@@ -96,6 +96,7 @@ static std::mutex videoMutex;
 
 static std::atomic<bool> emulationRunning(false);
 static std::atomic<bool> emulationPaused(false);
+static std::atomic<float> emulationSpeed(1.0f);
 static std::thread emulationThread;
 
 static retro_pixel_format currentPixelFormat =
@@ -588,6 +589,7 @@ static bool initializeAudio(double sampleRate) {
 
 static void stopEmulation() {
     emulationRunning.store(false);
+    emulationSpeed.store(1.0f);
     emulationPaused.store(false);
 
     if (emulationThread.joinable()) {
@@ -617,11 +619,6 @@ static void startEmulation(double fps) {
     emulationThread = std::thread([fps]() {
         using Clock = std::chrono::steady_clock;
 
-        auto frameDuration =
-            std::chrono::duration_cast<Clock::duration>(
-                std::chrono::duration<double>(1.0 / fps)
-            );
-
         auto nextFrame = Clock::now();
 
         while (emulationRunning.load()) {
@@ -645,6 +642,13 @@ static void startEmulation(double fps) {
                 coreRun();
             }
 
+            const double effectiveFps = fps * std::clamp(
+                static_cast<double>(emulationSpeed.load()), 1.0, 4.0
+            );
+            auto frameDuration =
+                std::chrono::duration_cast<Clock::duration>(
+                    std::chrono::duration<double>(1.0 / effectiveFps)
+                );
             nextFrame += frameDuration;
 
             auto now = Clock::now();
@@ -1032,6 +1036,7 @@ static void videoCallback(
 // --------------------------------------------------
 
 static void audioCallback(int16_t left, int16_t right) {
+    if (emulationSpeed.load() > 1.01f) return;
     int16_t samples[2] = { left, right };
     pushAudioSamples(samples, 2);
 }
@@ -1044,6 +1049,7 @@ static size_t audioBatchCallback(
         return 0;
     }
 
+    if (emulationSpeed.load() > 1.01f) return frames;
     pushAudioSamples(data, frames * 2);
     return frames;
 }
@@ -1144,7 +1150,7 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVersion(
     jobject
 ) {
     return env->NewStringUTF(
-        "SPPL1 Native Engine 1.3 - Video Diagnostics"
+        "SPPL1 Native Engine 1.4 - Speed Control"
     );
 }
 
@@ -1253,6 +1259,17 @@ Java_com_sppl1_emulator_MainActivity_nativeSetEmulationPaused(
     jboolean paused
 ) {
     emulationPaused.store(paused == JNI_TRUE);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeSetEmulationSpeed(
+    JNIEnv*,
+    jobject,
+    jfloat speed
+) {
+    const float safeSpeed = std::clamp(speed, 1.0f, 4.0f);
+    emulationSpeed.store(safeSpeed);
 }
 
 // --------------------------------------------------
