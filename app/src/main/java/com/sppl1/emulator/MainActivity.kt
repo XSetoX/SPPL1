@@ -1001,7 +1001,7 @@ private fun DisplaySettings(
             .padding(18.dp)
     ) {
         Text(
-            "Configurações de vídeo",
+            "Configurações de vídeo e controles",
             color = White,
             fontSize = 21.sp
         )
