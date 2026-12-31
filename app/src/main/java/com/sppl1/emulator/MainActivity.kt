@@ -150,6 +150,10 @@ class MainActivity : ComponentActivity() {
     }
 
     external fun nativeSetEmulationPaused(paused: Boolean)
+    external fun nativeSaveState(path: String): String
+    external fun nativeLoadState(path: String): String
+    external fun nativeSetCheat(index: Int, enabled: Boolean, code: String)
+    external fun nativeResetCheats()
     external fun nativeStopGame(): String
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -189,7 +193,11 @@ class MainActivity : ComponentActivity() {
                 setPaused = ::nativeSetEmulationPaused,
                 stopGame = ::nativeStopGame,
                 getVideoGeometry = ::nativeGetVideoGeometry,
-                getVideoDiagnostics = ::nativeGetVideoDiagnostics
+                getVideoDiagnostics = ::nativeGetVideoDiagnostics,
+                saveState = ::nativeSaveState,
+                loadState = ::nativeLoadState,
+                setCheat = ::nativeSetCheat,
+                resetCheats = ::nativeResetCheats
             )
         }
     }
@@ -824,7 +832,11 @@ private fun SPPL1App(
     setPaused: (Boolean) -> Unit,
     stopGame: () -> String,
     getVideoGeometry: () -> IntArray,
-    getVideoDiagnostics: () -> IntArray
+    getVideoDiagnostics: () -> IntArray,
+    saveState: (String) -> String,
+    loadState: (String) -> String,
+    setCheat: (Int, Boolean, String) -> Unit,
+    resetCheats: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -857,6 +869,8 @@ private fun SPPL1App(
     var selectedGame by remember { mutableStateOf<GameEntry?>(null) }
     var gameplay by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
+    var pauseMessage by remember { mutableStateOf("") }
+    var cheatCode by remember { mutableStateOf("") }
 
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
@@ -1062,61 +1076,93 @@ private fun SPPL1App(
 
                 if (paused) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xCC090B16)),
+                        modifier = Modifier.fillMaxSize().background(Color(0xD9090B16)),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(
-                            modifier = Modifier
-                                .widthIn(max = 300.dp)
-                                .background(
-                                    Panel,
-                                    RoundedCornerShape(20.dp)
-                                )
-                                .padding(24.dp),
+                            modifier = Modifier.fillMaxWidth(0.92f).fillMaxHeight(0.9f)
+                                .widthIn(max = 520.dp)
+                                .background(Panel, RoundedCornerShape(20.dp))
+                                .padding(18.dp).verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(
-                                "Jogo pausado",
-                                color = White,
-                                fontSize = 24.sp
-                            )
-
-                            Spacer(Modifier.height(8.dp))
-
-                            Text(
-                                selectedGame?.title ?: "SPPL1",
-                                color = Color.LightGray
-                            )
-
-                            Spacer(Modifier.height(20.dp))
-
-                            Button(
-                                onClick = {
-                                    setPaused(false)
-                                    paused = false
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    Icons.Default.PlayArrow,
-                                    contentDescription = null
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Continuar")
+                            Text("Jogo pausado", color = White, fontSize = 24.sp)
+                            Text(selectedGame?.title ?: "SPPL1", color = Color.LightGray)
+                            if (pauseMessage.isNotBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(pauseMessage, color = Color(0xFF80DFA8), fontSize = 12.sp)
                             }
-
-                            OutlinedButton(
-                                onClick = { exitGameplay() },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    Icons.Default.ExitToApp,
-                                    contentDescription = null
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Voltar à biblioteca")
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = {
+                                setPaused(false); paused = false; pauseMessage = ""
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(8.dp)); Text("Continuar")
+                            }
+                            Button(onClick = {
+                                val file = File(context.filesDir, "states/${safeFileName(selectedGame?.title ?: "jogo")}.state")
+                                pauseMessage = "Salvando estado..."
+                                Thread {
+                                    val result = saveState(file.absolutePath)
+                                    activity.runOnUiThread { pauseMessage = result }
+                                }.start()
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.Save, contentDescription = null)
+                                Spacer(Modifier.width(8.dp)); Text("Salvar estado")
+                            }
+                            OutlinedButton(onClick = {
+                                val file = File(context.filesDir, "states/${safeFileName(selectedGame?.title ?: "jogo")}.state")
+                                pauseMessage = "Carregando estado..."
+                                Thread {
+                                    val result = loadState(file.absolutePath)
+                                    activity.runOnUiThread { pauseMessage = result }
+                                }.start()
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null)
+                                Spacer(Modifier.width(8.dp)); Text("Carregar estado")
+                            }
+                            HorizontalDivider(color = Color.DarkGray)
+                            Text("Cheats", color = White, fontSize = 18.sp)
+                            OutlinedTextField(
+                                value = cheatCode,
+                                onValueChange = { cheatCode = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Código do cheat") }
+                            )
+                            Button(onClick = {
+                                if (cheatCode.isNotBlank()) {
+                                    setCheat(0, true, cheatCode.trim())
+                                    pauseMessage = "Código enviado ao núcleo. O formato precisa ser compatível."
+                                } else pauseMessage = "Digite um código primeiro."
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Aplicar cheat") }
+                            OutlinedButton(onClick = {
+                                resetCheats()
+                                pauseMessage = "Todos os cheats foram desativados."
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Desativar cheats") }
+                            HorizontalDivider(color = Color.DarkGray)
+                            Text("Gráficos e tela", color = White, fontSize = 18.sp)
+                            Text("Proporção atual: $ratio", color = Color.LightGray)
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                listOf("Original", "4:3", "16:9", "Esticar").forEach { option ->
+                                    FilterChip(
+                                        selected = ratio == option,
+                                        onClick = {
+                                            ratio = option
+                                            preferences.edit().putString("screen_ratio", option).apply()
+                                        },
+                                        label = { Text(option) }
+                                    )
+                                }
+                            }
+                            Text(
+                                "A escala interna 2x será conectada às opções reais do núcleo. O PCSX-ReARMed não oferece 4x interno nesta configuração.",
+                                color = Color.LightGray, fontSize = 11.sp
+                            )
+                            OutlinedButton(onClick = {
+                                exitGameplay()
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.ExitToApp, contentDescription = null)
+                                Spacer(Modifier.width(8.dp)); Text("Voltar à biblioteca")
                             }
                         }
                     }
