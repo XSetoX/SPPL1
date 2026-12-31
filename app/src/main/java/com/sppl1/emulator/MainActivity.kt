@@ -681,6 +681,7 @@ private fun VirtualButton(
     buttonId: Int,
     setButton: (Int, Boolean) -> Unit,
     size: Int,
+    opacity: Float,
     modifier: Modifier = Modifier,
     editMode: Boolean = false,
     onDrag: (Float, Float) -> Unit = { _, _ -> }
@@ -724,20 +725,20 @@ private fun VirtualButton(
         modifier = modifier
             .size(size.dp)
             .background(
-                if (editMode) Purple.copy(alpha = 0.9f)
-                else if (pressed) Purple.copy(alpha = 0.88f)
-                else ButtonColor.copy(alpha = 0.62f),
+                if (editMode) Purple.copy(alpha = 0.9f * opacity)
+                else if (pressed) Purple.copy(alpha = 0.88f * opacity)
+                else ButtonColor.copy(alpha = 0.62f * opacity),
                 CircleShape
             )
             .then(touchModifier),
         contentAlignment = Alignment.Center
     ) {
         if (label == "START") {
-            Icon(Icons.Default.PlayArrow, contentDescription = "Start", tint = White, modifier = Modifier.size(21.dp))
+            Icon(Icons.Default.PlayArrow, contentDescription = "Start", tint = White.copy(alpha = 0.65f + 0.35f * opacity), modifier = Modifier.size(21.dp))
         } else if (label == "SELECT") {
-            Icon(Icons.Default.MoreHoriz, contentDescription = "Select", tint = White, modifier = Modifier.size(21.dp))
+            Icon(Icons.Default.MoreHoriz, contentDescription = "Select", tint = White.copy(alpha = 0.65f + 0.35f * opacity), modifier = Modifier.size(21.dp))
         } else {
-            Text(label, color = White, fontSize = if (size < 55) 12.sp else 17.sp)
+            Text(label, color = White.copy(alpha = 0.65f + 0.35f * opacity), fontSize = if (size < 55) 12.sp else 17.sp)
         }
     }
 }
@@ -749,6 +750,8 @@ private fun GameplayControls(
     positions: Map<Int, Pair<Float, Float>>,
     controlSize: Int,
     editMode: Boolean,
+    opacity: Float,
+    visible: Boolean,
     onPositionChange: (Int, Float, Float) -> Unit
 ) {
     BoxWithConstraints(modifier = modifier) {
@@ -758,12 +761,14 @@ private fun GameplayControls(
 
         defaultControlSpecs.forEach { spec ->
             val position = positions[spec.id] ?: (spec.x to spec.y)
+            if (!visible && !editMode) return@forEach
             val size = if (spec.small) (controlSize - 12).coerceAtLeast(42) else controlSize
             VirtualButton(
                 label = spec.label,
                 buttonId = spec.id,
                 setButton = setButton,
                 size = size,
+                opacity = opacity,
                 editMode = editMode,
                 modifier = Modifier.offset {
                     IntOffset(
@@ -865,6 +870,8 @@ private fun VideoDiagnostics(
     val bufferWidth = values.getOrElse(9) { 0 }
     val bufferHeight = values.getOrElse(10) { 0 }
     val stride = values.getOrElse(11) { 0 }
+    val renderedWidth = values.getOrElse(12) { 0 }
+    val renderedHeight = values.getOrElse(13) { 0 }
 
     val formatName = when (pixelFormat) {
         0 -> "0RGB1555"
@@ -929,7 +936,8 @@ private fun VideoDiagnostics(
             "Pitch (bytes)" to pitch.toString(),
             "Resultado geometry" to geometryResult.toString(),
             "Buffer de vídeo" to "${bufferWidth} × ${bufferHeight}",
-            "Stride (pixels)" to stride.toString()
+            "Stride (pixels)" to stride.toString(),
+            "Área renderizada" to "${renderedWidth} × ${renderedHeight}"
         )
 
         rows.forEach { (label, value) ->
@@ -1123,6 +1131,10 @@ private fun SPPL1App(
         mutableStateOf(preferences.getBoolean("enhanced_resolution_2x", false))
     }
     var controlSize by remember { mutableIntStateOf(preferences.getInt("virtual_control_size", 64).coerceIn(48, 84)) }
+    var controlOpacity by remember { mutableIntStateOf(preferences.getInt("virtual_control_opacity", 62).coerceIn(20, 100)) }
+    var hideControlsWithController by remember { mutableStateOf(preferences.getBoolean("hide_controls_with_controller", true)) }
+    var controllerConnected by remember { mutableStateOf(false) }
+    var compatibilityMode by remember { mutableStateOf(preferences.getBoolean("compatibility_mode", false)) }
     val controlPositions = remember {
         mutableStateMapOf<Int, Pair<Float, Float>>().apply {
             defaultControlPositions().forEach { (id, point) ->
@@ -1160,7 +1172,7 @@ private fun SPPL1App(
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
     var videoDiagnostics by remember {
-        mutableStateOf(IntArray(12))
+        mutableStateOf(IntArray(14))
     }
 
     LaunchedEffect(Unit) {
@@ -1173,8 +1185,15 @@ private fun SPPL1App(
                 }
 
                 val diagnostics = getVideoDiagnostics()
-                if (diagnostics.size >= 12) {
+                if (diagnostics.size >= 14) {
                     videoDiagnostics = diagnostics
+                }
+                controllerConnected = InputDevice.getDeviceIds().any { deviceId ->
+                    val device = InputDevice.getDevice(deviceId)
+                    device != null && (
+                        (device.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                        (device.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                    )
                 }
             } catch (_: Exception) {
                 // Nova tentativa no próximo ciclo.
@@ -1267,6 +1286,11 @@ private fun SPPL1App(
                 "pcsx_rearmed_neon_enhancement_enable",
                 if (enhancedResolution) "enabled" else "disabled"
             )
+            // O modo de compatibilidade desativa o recompilador dinâmico do PCSX-ReARMed.
+            setCoreOption(
+                "pcsx_rearmed_drc",
+                if (compatibilityMode) "disabled" else "enabled"
+            )
             val result = try {
                 loadGame(game.file.absolutePath)
             } catch (error: Exception) {
@@ -1357,6 +1381,8 @@ private fun SPPL1App(
                     setButton = setButton,
                     positions = controlPositions,
                     controlSize = controlSize,
+                    opacity = controlOpacity / 100f,
+                    visible = !hideControlsWithController || !controllerConnected,
                     editMode = editingControls,
                     onPositionChange = { id, x, y ->
                         // Use the latest stored position, not the position captured when dragging began.
@@ -1512,6 +1538,28 @@ private fun SPPL1App(
                                 },
                                 valueRange = 48f..84f
                             )
+                            Text("Transparência: " + controlOpacity + "%", color = Color.LightGray, fontSize = 12.sp)
+                            Slider(
+                                value = controlOpacity.toFloat(),
+                                onValueChange = { value ->
+                                    controlOpacity = value.roundToInt().coerceIn(20, 100)
+                                    preferences.edit().putInt("virtual_control_opacity", controlOpacity).apply()
+                                },
+                                valueRange = 20f..100f
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Ocultar com controle físico", color = White, fontSize = 14.sp)
+                                    Text(if (controllerConnected) "Controle detectado" else "Sem controle detectado", color = Color.LightGray, fontSize = 11.sp)
+                                }
+                                Switch(
+                                    checked = hideControlsWithController,
+                                    onCheckedChange = { enabled ->
+                                        hideControlsWithController = enabled
+                                        preferences.edit().putBoolean("hide_controls_with_controller", enabled).apply()
+                                    }
+                                )
+                            }
                             Button(onClick = { editingControls = true }, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.OpenWith, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
@@ -1525,6 +1573,22 @@ private fun SPPL1App(
                                 }
                                 pauseMessage = "Layout padrão restaurado."
                             }, modifier = Modifier.fillMaxWidth()) { Text("Restaurar layout padrão") }
+                            HorizontalDivider(color = Color.DarkGray)
+                            Text("Compatibilidade de jogos modificados", color = White, fontSize = 18.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Modo de compatibilidade", color = White, fontSize = 14.sp)
+                                    Text("Desativa o recompilador dinâmico. Pode ajudar em alguns mods, mas reduzir o desempenho.", color = Color.LightGray, fontSize = 11.sp)
+                                }
+                                Switch(
+                                    checked = compatibilityMode,
+                                    onCheckedChange = { enabled ->
+                                        compatibilityMode = enabled
+                                        preferences.edit().putBoolean("compatibility_mode", enabled).apply()
+                                        pauseMessage = "A compatibilidade será aplicada ao abrir o próximo jogo."
+                                    }
+                                )
+                            }
                             HorizontalDivider(color = Color.DarkGray)
                             Text("Cheats automáticos", color = White, fontSize = 18.sp)
                             Text(cheatIdentity, color = Color.LightGray, fontSize = 12.sp)
