@@ -18,8 +18,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,6 +47,7 @@ import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import kotlin.math.roundToInt
 import org.json.JSONArray
 
 private val Background = Color(0xFF090B16)
@@ -155,6 +159,7 @@ class MainActivity : ComponentActivity() {
     }
 
     external fun nativeSetEmulationPaused(paused: Boolean)
+    external fun nativeSetEmulationSpeed(speed: Float)
     external fun nativeSaveState(path: String): String
     external fun nativeLoadState(path: String): String
     external fun nativeSetCheat(index: Int, enabled: Boolean, code: String)
@@ -197,6 +202,7 @@ class MainActivity : ComponentActivity() {
                 setSurface = ::nativeSetSurface,
                 setButton = ::nativeSetButtonState,
                 setPaused = ::nativeSetEmulationPaused,
+                setEmulationSpeed = ::nativeSetEmulationSpeed,
                 stopGame = ::nativeStopGame,
                 getVideoGeometry = ::nativeGetVideoGeometry,
                 getVideoDiagnostics = ::nativeGetVideoDiagnostics,
@@ -619,46 +625,90 @@ private fun scanGames(directory: File): List<GameEntry> {
     }.distinctBy { canonical(it.file) }
         .sortedBy { it.title.lowercase(Locale.ROOT) }
 }
+private data class ControlSpec(
+    val label: String,
+    val id: Int,
+    val x: Float,
+    val y: Float,
+    val small: Boolean = false
+)
+
+private val defaultControlSpecs = listOf(
+    ControlSpec("L1", Pad.L, 0.075f, 0.55f, true),
+    ControlSpec("L2", Pad.L2, 0.175f, 0.55f, true),
+    ControlSpec("↑", Pad.UP, 0.125f, 0.70f),
+    ControlSpec("←", Pad.LEFT, 0.055f, 0.82f),
+    ControlSpec("↓", Pad.DOWN, 0.125f, 0.92f),
+    ControlSpec("→", Pad.RIGHT, 0.195f, 0.82f),
+    ControlSpec("L3", Pad.L3, 0.245f, 0.92f, true),
+    ControlSpec("R2", Pad.R2, 0.775f, 0.55f, true),
+    ControlSpec("R1", Pad.R, 0.885f, 0.55f, true),
+    ControlSpec("△", Pad.X, 0.885f, 0.69f),
+    ControlSpec("○", Pad.A, 0.945f, 0.81f),
+    ControlSpec("□", Pad.Y, 0.815f, 0.81f),
+    ControlSpec("✕", Pad.B, 0.885f, 0.93f),
+    ControlSpec("R3", Pad.R3, 0.755f, 0.93f, true),
+    ControlSpec("SELECT", Pad.SELECT, 0.425f, 0.93f, true),
+    ControlSpec("START", Pad.START, 0.555f, 0.93f, true)
+)
+
+private fun defaultControlPositions(): Map<Int, Pair<Float, Float>> =
+    defaultControlSpecs.associate { it.id to (it.x to it.y) }
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun VirtualButton(
     label: String,
     buttonId: Int,
     setButton: (Int, Boolean) -> Unit,
-    size: Int = 54
+    size: Int,
+    modifier: Modifier = Modifier,
+    editMode: Boolean = false,
+    onDrag: (Float, Float) -> Unit = { _, _ -> }
 ) {
     var pressed by remember { mutableStateOf(false) }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(size.dp)
             .background(
-                if (pressed) Purple.copy(alpha = 0.88f)
-                else ButtonColor.copy(alpha = 0.58f),
+                if (editMode) Purple.copy(alpha = 0.78f)
+                else if (pressed) Purple.copy(alpha = 0.88f)
+                else ButtonColor.copy(alpha = 0.62f),
                 CircleShape
             )
             .pointerInteropFilter { event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN,
-                    MotionEvent.ACTION_POINTER_DOWN -> {
-                        if (!pressed) {
-                            pressed = true
-                            setButton(buttonId, true)
+                if (editMode) {
+                    false
+                } else {
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN,
+                        MotionEvent.ACTION_POINTER_DOWN -> {
+                            if (!pressed) {
+                                pressed = true
+                                setButton(buttonId, true)
+                            }
+                            true
                         }
-                        true
-                    }
-
-                    MotionEvent.ACTION_UP,
-                    MotionEvent.ACTION_POINTER_UP,
-                    MotionEvent.ACTION_CANCEL -> {
-                        if (pressed) {
-                            pressed = false
-                            setButton(buttonId, false)
+                        MotionEvent.ACTION_UP,
+                        MotionEvent.ACTION_POINTER_UP,
+                        MotionEvent.ACTION_CANCEL -> {
+                            if (pressed) {
+                                pressed = false
+                                setButton(buttonId, false)
+                            }
+                            true
                         }
-                        true
+                        else -> true
                     }
-
-                    else -> true
+                }
+            }
+            .pointerInput(editMode, buttonId) {
+                if (editMode) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        onDrag(dragAmount.x, dragAmount.y)
+                    }
                 }
             },
         contentAlignment = Alignment.Center
@@ -668,7 +718,7 @@ private fun VirtualButton(
         } else if (label == "SELECT") {
             Icon(Icons.Default.MoreHoriz, contentDescription = "Select", tint = White, modifier = Modifier.size(21.dp))
         } else {
-            Text(label, color = White, fontSize = 16.sp)
+            Text(label, color = White, fontSize = if (size < 55) 12.sp else 17.sp)
         }
     }
 }
@@ -676,62 +726,42 @@ private fun VirtualButton(
 @Composable
 private fun GameplayControls(
     modifier: Modifier = Modifier,
-    setButton: (Int, Boolean) -> Unit
+    setButton: (Int, Boolean) -> Unit,
+    positions: Map<Int, Pair<Float, Float>>,
+    controlSize: Int,
+    editMode: Boolean,
+    onPositionChange: (Int, Float, Float) -> Unit
 ) {
-    Box(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 14.dp, bottom = 14.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    VirtualButton("L1", Pad.L, setButton, 38)
-                    VirtualButton("L2", Pad.L2, setButton, 38)
-                }
-                Spacer(Modifier.height(5.dp))
-                VirtualButton("↑", Pad.UP, setButton, 44)
-                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    VirtualButton("←", Pad.LEFT, setButton, 44)
-                    VirtualButton("↓", Pad.DOWN, setButton, 44)
-                    VirtualButton("→", Pad.RIGHT, setButton, 44)
-                }
-            }
-        }
+    BoxWithConstraints(modifier = modifier) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = 14.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    VirtualButton("R2", Pad.R2, setButton, 38)
-                    VirtualButton("R1", Pad.R, setButton, 38)
+        defaultControlSpecs.forEach { spec ->
+            val position = positions[spec.id] ?: (spec.x to spec.y)
+            val size = if (spec.small) (controlSize - 12).coerceAtLeast(42) else controlSize
+            VirtualButton(
+                label = spec.label,
+                buttonId = spec.id,
+                setButton = setButton,
+                size = size,
+                editMode = editMode,
+                modifier = Modifier.offset {
+                    IntOffset(
+                        (position.first * widthPx - with(density) { size.dp.toPx() } / 2f).roundToInt(),
+                        (position.second * heightPx - with(density) { size.dp.toPx() } / 2f).roundToInt()
+                    )
+                },
+                onDrag = { dx, dy ->
+                    if (editMode) {
+                        onPositionChange(
+                            spec.id,
+                            (position.first + dx / widthPx).coerceIn(0.03f, 0.97f),
+                            (position.second + dy / heightPx).coerceIn(0.06f, 0.94f)
+                        )
+                    }
                 }
-                Spacer(Modifier.height(7.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    VirtualButton("△", Pad.X, setButton, 44)
-                    VirtualButton("○", Pad.A, setButton, 44)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    VirtualButton("□", Pad.Y, setButton, 44)
-                    VirtualButton("✕", Pad.B, setButton, 44)
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            VirtualButton("SELECT", Pad.SELECT, setButton, 38)
-            VirtualButton("START", Pad.START, setButton, 38)
+            )
         }
     }
 }
@@ -1027,6 +1057,7 @@ private fun SPPL1App(
     setSurface: (Surface?) -> String,
     setButton: (Int, Boolean) -> Unit,
     setPaused: (Boolean) -> Unit,
+    setEmulationSpeed: (Float) -> Unit,
     stopGame: () -> String,
     getVideoGeometry: () -> IntArray,
     getVideoDiagnostics: () -> IntArray,
@@ -1057,6 +1088,18 @@ private fun SPPL1App(
     var enhancedResolution by remember {
         mutableStateOf(preferences.getBoolean("enhanced_resolution_2x", false))
     }
+    var controlSize by remember { mutableIntStateOf(preferences.getInt("virtual_control_size", 64).coerceIn(48, 84)) }
+    val controlPositions = remember {
+        mutableStateMapOf<Int, Pair<Float, Float>>().apply {
+            defaultControlPositions().forEach { (id, point) ->
+                put(
+                    id,
+                    preferences.getFloat("control_x_" + id, point.first) to
+                        preferences.getFloat("control_y_" + id, point.second)
+                )
+            }
+        }
+    }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var games by remember { mutableStateOf(scanGames(gamesDirectory)) }
@@ -1070,6 +1113,8 @@ private fun SPPL1App(
     var selectedGame by remember { mutableStateOf<GameEntry?>(null) }
     var gameplay by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
+    var editingControls by remember { mutableStateOf(false) }
+    var emulationSpeed by remember { mutableIntStateOf(1) }
     var pauseMessage by remember { mutableStateOf("") }
     var cheatCode by remember { mutableStateOf("") }
     var cheatIdentity by remember { mutableStateOf("Identificação ainda não realizada.") }
@@ -1154,6 +1199,9 @@ private fun SPPL1App(
     }
 
     fun exitGameplay() {
+        setEmulationSpeed(1f)
+        emulationSpeed = 1
+        editingControls = false
         setPaused(false)
         stopGame()
 
@@ -1220,7 +1268,11 @@ private fun SPPL1App(
         }.start()
     }
     BackHandler(enabled = gameplay) {
-        if (paused) {
+        if (editingControls) {
+            editingControls = false
+            setPaused(false)
+            paused = false
+        } else if (paused) {
             setPaused(false)
             paused = false
         } else {
@@ -1261,7 +1313,17 @@ private fun SPPL1App(
 
                 GameplayControls(
                     modifier = Modifier.fillMaxSize().zIndex(1f),
-                    setButton = setButton
+                    setButton = setButton,
+                    positions = controlPositions,
+                    controlSize = controlSize,
+                    editMode = editingControls,
+                    onPositionChange = { id, x, y ->
+                        controlPositions[id] = x to y
+                        preferences.edit()
+                            .putFloat("control_x_" + id, x)
+                            .putFloat("control_y_" + id, y)
+                            .apply()
+                    }
                 )
 
                 Row(
@@ -1271,6 +1333,21 @@ private fun SPPL1App(
                         .zIndex(2f),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    TextButton(
+                        onClick = {
+                            emulationSpeed = when (emulationSpeed) { 1 -> 2; 2 -> 3; 3 -> 4; else -> 1 }
+                            setEmulationSpeed(emulationSpeed.toFloat())
+                        }
+                    ) {
+                        Text(emulationSpeed.toString() + "x", color = if (emulationSpeed > 1) Color(0xFF80DFA8) else White)
+                    }
+                    if (editingControls) {
+                        TextButton(onClick = {
+                            editingControls = false
+                            setPaused(false)
+                            paused = false
+                        }) { Text("Concluir", color = White) }
+                    } else {
                     IconButton(
                         onClick = {
                             paused = !paused
@@ -1296,6 +1373,25 @@ private fun SPPL1App(
                             contentDescription = "Menu",
                             tint = White
                         )
+                    }
+                    }
+                }
+
+                if (editingControls) {
+                    Row(
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp)
+                            .background(Color(0xCC171B2B), RoundedCornerShape(12.dp)).padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Arraste os botões para reposicionar", color = White, fontSize = 12.sp)
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = {
+                            defaultControlPositions().forEach { (id, point) ->
+                                controlPositions[id] = point
+                                preferences.edit().putFloat("control_x_" + id, point.first)
+                                    .putFloat("control_y_" + id, point.second).apply()
+                            }
+                        }) { Text("Padrão", color = White) }
                     }
                 }
 
@@ -1346,6 +1442,30 @@ private fun SPPL1App(
                                 Icon(Icons.Default.FolderOpen, contentDescription = null)
                                 Spacer(Modifier.width(8.dp)); Text("Carregar estado")
                             }
+                            HorizontalDivider(color = Color.DarkGray)
+                            Text("Controles virtuais", color = White, fontSize = 18.sp)
+                            Text("Tamanho dos botões: " + controlSize + " dp", color = Color.LightGray, fontSize = 12.sp)
+                            Slider(
+                                value = controlSize.toFloat(),
+                                onValueChange = { value ->
+                                    controlSize = value.roundToInt()
+                                    preferences.edit().putInt("virtual_control_size", controlSize).apply()
+                                },
+                                valueRange = 48f..84f
+                            )
+                            Button(onClick = { editingControls = true }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.OpenWith, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Editar posição dos botões")
+                            }
+                            OutlinedButton(onClick = {
+                                defaultControlPositions().forEach { (id, point) ->
+                                    controlPositions[id] = point
+                                    preferences.edit().putFloat("control_x_" + id, point.first)
+                                        .putFloat("control_y_" + id, point.second).apply()
+                                }
+                                pauseMessage = "Layout padrão restaurado."
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Restaurar layout padrão") }
                             HorizontalDivider(color = Color.DarkGray)
                             Text("Cheats automáticos", color = White, fontSize = 18.sp)
                             Text(cheatIdentity, color = Color.LightGray, fontSize = 12.sp)
