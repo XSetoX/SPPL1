@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.view.MotionEvent
+import android.view.KeyEvent
+import android.view.InputDevice
 import android.view.Surface
 import android.view.TextureView
 import android.graphics.SurfaceTexture
@@ -94,6 +96,58 @@ class MainActivity : ComponentActivity() {
         button: Int,
         pressed: Boolean
     )
+
+    private fun controllerButton(keyCode: Int): Int = when (keyCode) {
+        KeyEvent.KEYCODE_BUTTON_A -> Pad.A
+        KeyEvent.KEYCODE_BUTTON_B -> Pad.B
+        KeyEvent.KEYCODE_BUTTON_X -> Pad.Y
+        KeyEvent.KEYCODE_BUTTON_Y -> Pad.X
+        KeyEvent.KEYCODE_BUTTON_L1 -> Pad.L
+        KeyEvent.KEYCODE_BUTTON_R1 -> Pad.R
+        KeyEvent.KEYCODE_BUTTON_L2 -> Pad.L2
+        KeyEvent.KEYCODE_BUTTON_R2 -> Pad.R2
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> Pad.L3
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> Pad.R3
+        KeyEvent.KEYCODE_BUTTON_START -> Pad.START
+        KeyEvent.KEYCODE_BUTTON_SELECT -> Pad.SELECT
+        KeyEvent.KEYCODE_DPAD_UP -> Pad.UP
+        KeyEvent.KEYCODE_DPAD_DOWN -> Pad.DOWN
+        KeyEvent.KEYCODE_DPAD_LEFT -> Pad.LEFT
+        KeyEvent.KEYCODE_DPAD_RIGHT -> Pad.RIGHT
+        else -> -1
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val button = controllerButton(event.keyCode)
+        if (button >= 0 &&
+            (event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
+             event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK)) {
+            if (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP) {
+                nativeSetButtonState(button, event.action == KeyEvent.ACTION_DOWN)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val joystick = event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
+        if (joystick && event.action == MotionEvent.ACTION_MOVE) {
+            val x = event.getAxisValue(MotionEvent.AXIS_X)
+            val y = event.getAxisValue(MotionEvent.AXIS_Y)
+            val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+            val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            val horizontal = if (kotlin.math.abs(hatX) > 0.5f) hatX else x
+            val vertical = if (kotlin.math.abs(hatY) > 0.5f) hatY else y
+
+            nativeSetButtonState(Pad.LEFT, horizontal < -0.5f)
+            nativeSetButtonState(Pad.RIGHT, horizontal > 0.5f)
+            nativeSetButtonState(Pad.UP, vertical < -0.5f)
+            nativeSetButtonState(Pad.DOWN, vertical > 0.5f)
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
 
     external fun nativeSetEmulationPaused(paused: Boolean)
     external fun nativeStopGame(): String
@@ -380,7 +434,8 @@ private fun VirtualButton(
         modifier = Modifier
             .size(size.dp)
             .background(
-                if (pressed) Purple else ButtonColor,
+                if (pressed) Purple.copy(alpha = 0.88f)
+                else ButtonColor.copy(alpha = 0.58f),
                 CircleShape
             )
             .pointerInteropFilter { event ->
@@ -415,43 +470,63 @@ private fun VirtualButton(
 
 @Composable
 private fun GameplayControls(
+    modifier: Modifier = Modifier,
     setButton: (Int, Boolean) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                VirtualButton("L1", Pad.L, setButton, 42)
-                VirtualButton("L2", Pad.L2, setButton, 42)
-            }
-            Spacer(Modifier.height(8.dp))
-            VirtualButton("↑", Pad.UP, setButton, 48)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                VirtualButton("←", Pad.LEFT, setButton, 48)
-                VirtualButton("↓", Pad.DOWN, setButton, 48)
-                VirtualButton("→", Pad.RIGHT, setButton, 48)
+    Box(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    VirtualButton("L1", Pad.L, setButton, 38)
+                    VirtualButton("L2", Pad.L2, setButton, 38)
+                }
+                Spacer(Modifier.height(5.dp))
+                VirtualButton("↑", Pad.UP, setButton, 44)
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    VirtualButton("←", Pad.LEFT, setButton, 44)
+                    VirtualButton("↓", Pad.DOWN, setButton, 44)
+                    VirtualButton("→", Pad.RIGHT, setButton, 44)
+                }
             }
         }
 
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                VirtualButton("R2", Pad.R2, setButton, 42)
-                VirtualButton("R1", Pad.R, setButton, 42)
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    VirtualButton("R2", Pad.R2, setButton, 38)
+                    VirtualButton("R1", Pad.R, setButton, 38)
+                }
+                Spacer(Modifier.height(7.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    VirtualButton("△", Pad.X, setButton, 44)
+                    VirtualButton("○", Pad.B, setButton, 44)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    VirtualButton("□", Pad.Y, setButton, 44)
+                    VirtualButton("✕", Pad.A, setButton, 44)
+                }
             }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VirtualButton("△", Pad.X, setButton, 48)
-                VirtualButton("○", Pad.B, setButton, 48)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VirtualButton("□", Pad.Y, setButton, 48)
-                VirtualButton("✕", Pad.A, setButton, 48)
-            }
+        }
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            VirtualButton("SELECT", Pad.SELECT, setButton, 38)
+            VirtualButton("START", Pad.START, setButton, 38)
         }
     }
 }
@@ -941,74 +1016,15 @@ private fun SPPL1App(
                     .fillMaxSize()
                     .background(Color.Black)
             ) {
-                Column(
+                VideoSurface(
+                    setSurface = setSurface,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                GameplayControls(
                     modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (ratio == "Esticar") {
-                            VideoSurface(
-                                setSurface = setSurface,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            BoxWithConstraints(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val desiredRatio = when (ratio) {
-                                    "4:3" -> 4f / 3f
-                                    "16:9" -> 16f / 9f
-                                    "16:10" -> 16f / 10f
-                                    "Original" -> {
-                                        if (videoWidth > 0 && videoHeight > 0) {
-                                            videoWidth.toFloat() / videoHeight.toFloat()
-                                        } else {
-                                            4f / 3f
-                                        }
-                                    }
-                                    else -> 4f / 3f
-                                }
-
-                                val availableWidth = maxWidth
-                                val availableHeight = maxHeight
-
-                                val availableRatio =
-                                    if (availableHeight.value > 0f) {
-                                        availableWidth.value / availableHeight.value
-                                    } else {
-                                        desiredRatio
-                                    }
-
-                                val targetWidth: androidx.compose.ui.unit.Dp
-                                val targetHeight: androidx.compose.ui.unit.Dp
-
-                                if (availableRatio > desiredRatio) {
-                                    targetHeight = availableHeight
-                                    targetWidth = availableHeight * desiredRatio
-                                } else {
-                                    targetWidth = availableWidth
-                                    targetHeight = availableWidth / desiredRatio
-                                }
-
-                                VideoSurface(
-                                    setSurface = setSurface,
-                                    modifier = Modifier.size(
-                                        width = targetWidth,
-                                        height = targetHeight
-                                    )
-                                )
-                            }
-                        }
-                    }
-
-                    GameplayControls(setButton)
-                }
+                    setButton = setButton
+                )
 
                 Row(
                     modifier = Modifier
