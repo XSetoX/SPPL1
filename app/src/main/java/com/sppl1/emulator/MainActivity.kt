@@ -7,8 +7,8 @@ import android.os.Bundle
 import android.provider.DocumentsContract
 import android.view.MotionEvent
 import android.view.Surface
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.TextureView
+import android.graphics.SurfaceTexture
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -463,28 +463,42 @@ private fun VideoSurface(
 ) {
     AndroidView(
         factory = { viewContext ->
-            SurfaceView(viewContext).apply {
-                setBackgroundColor(android.graphics.Color.BLACK)
-                holder.addCallback(
-                    object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            setSurface(holder.surface)
-                        }
-
-                        override fun surfaceChanged(
-                            holder: SurfaceHolder,
-                            format: Int,
+            TextureView(viewContext).apply {
+                isOpaque = true
+                surfaceTextureListener =
+                    object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(
+                            surfaceTexture: SurfaceTexture,
                             width: Int,
                             height: Int
                         ) {
-                            setSurface(holder.surface)
+                            val outputSurface = Surface(surfaceTexture)
+                            tag = outputSurface
+                            setSurface(outputSurface)
                         }
 
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        override fun onSurfaceTextureSizeChanged(
+                            surfaceTexture: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                            // A superfície permanece conectada durante o redimensionamento.
+                        }
+
+                        override fun onSurfaceTextureDestroyed(
+                            surfaceTexture: SurfaceTexture
+                        ): Boolean {
                             setSurface(null)
+                            (tag as? Surface)?.release()
+                            tag = null
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(
+                            surfaceTexture: SurfaceTexture
+                        ) {
                         }
                     }
-                )
             }
         },
         modifier = modifier
