@@ -978,7 +978,18 @@ private fun DisplaySettings(
     height: Int,
     diagnostics: IntArray,
     engineVersion: String,
-    coreStatus: String
+    coreStatus: String,
+    controlSize: Int,
+    onControlSizeChange: (Int) -> Unit,
+    controlOpacity: Int,
+    onControlOpacityChange: (Int) -> Unit,
+    hideControlsWithController: Boolean,
+    onHideControlsChange: (Boolean) -> Unit,
+    controllerConnected: Boolean,
+    compatibilityMode: Boolean,
+    onCompatibilityModeChange: (Boolean) -> Unit,
+    disableOverscanCrop: Boolean,
+    onDisableOverscanCropChange: (Boolean) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     var technicalExpanded by remember { mutableStateOf(false) }
@@ -1039,6 +1050,38 @@ private fun DisplaySettings(
             fontSize = 12.sp
         )
 
+        Spacer(Modifier.height(18.dp))
+        HorizontalDivider(color = Color.DarkGray)
+        Spacer(Modifier.height(14.dp))
+        Text("Controles virtuais", color = White, fontSize = 18.sp)
+        Text("Tamanho: $controlSize dp", color = Color.LightGray, fontSize = 12.sp)
+        Slider(value = controlSize.toFloat(), onValueChange = { onControlSizeChange(it.roundToInt().coerceIn(48, 84)) }, valueRange = 48f..84f)
+        Text("Transparência: $controlOpacity%", color = Color.LightGray, fontSize = 12.sp)
+        Slider(value = controlOpacity.toFloat(), onValueChange = { onControlOpacityChange(it.roundToInt().coerceIn(20, 100)) }, valueRange = 20f..100f)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Ocultar quando conectar controle", color = White, fontSize = 14.sp)
+                Text(if (controllerConnected) "Controle físico detectado" else "Nenhum controle detectado", color = Color.LightGray, fontSize = 11.sp)
+            }
+            Switch(checked = hideControlsWithController, onCheckedChange = onHideControlsChange)
+        }
+        HorizontalDivider(color = Color.DarkGray)
+        Spacer(Modifier.height(14.dp))
+        Text("Compatibilidade e imagem", color = White, fontSize = 18.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Modo de compatibilidade", color = White, fontSize = 14.sp)
+                Text("Tenta usar o interpretador em vez do recompilador dinâmico. Aplicado ao abrir o próximo jogo.", color = Color.LightGray, fontSize = 11.sp)
+            }
+            Switch(checked = compatibilityMode, onCheckedChange = onCompatibilityModeChange)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Mostrar quadro completo", color = White, fontSize = 14.sp)
+                Text("Desativa o corte de overscan do núcleo. Aplicado ao abrir o próximo jogo.", color = Color.LightGray, fontSize = 11.sp)
+            }
+            Switch(checked = disableOverscanCrop, onCheckedChange = onDisableOverscanCropChange)
+        }
         Spacer(Modifier.height(18.dp))
 
         OutlinedButton(
@@ -1135,6 +1178,7 @@ private fun SPPL1App(
     var hideControlsWithController by remember { mutableStateOf(preferences.getBoolean("hide_controls_with_controller", true)) }
     var controllerConnected by remember { mutableStateOf(false) }
     var compatibilityMode by remember { mutableStateOf(preferences.getBoolean("compatibility_mode", false)) }
+    var disableOverscanCrop by remember { mutableStateOf(preferences.getBoolean("disable_overscan_crop", true)) }
     val controlPositions = remember {
         mutableStateMapOf<Int, Pair<Float, Float>>().apply {
             defaultControlPositions().forEach { (id, point) ->
@@ -1287,10 +1331,20 @@ private fun SPPL1App(
                 if (enhancedResolution) "enabled" else "disabled"
             )
             // O modo de compatibilidade desativa o recompilador dinâmico do PCSX-ReARMed.
-            setCoreOption(
+            val drcApplied = setCoreOption(
                 "pcsx_rearmed_drc",
                 if (compatibilityMode) "disabled" else "enabled"
             )
+            val overscanApplied = setCoreOption(
+                "pcsx_rearmed_crop_overscan",
+                if (disableOverscanCrop) "disabled" else "enabled"
+            )
+            activity.runOnUiThread {
+                val details = mutableListOf<String>()
+                if (compatibilityMode && !drcApplied) details.add("DRC não aceito pelo núcleo")
+                if (!overscanApplied) details.add("opção de overscan não disponível neste núcleo")
+                if (details.isNotEmpty()) pauseMessage = details.joinToString(" • ")
+            }
             val result = try {
                 loadGame(game.file.absolutePath)
             } catch (error: Exception) {
@@ -1942,7 +1996,18 @@ private fun SPPL1App(
                             height = videoHeight,
                             diagnostics = videoDiagnostics,
                             engineVersion = engineVersion,
-                            coreStatus = coreStatus
+                            coreStatus = coreStatus,
+                            controlSize = controlSize,
+                            onControlSizeChange = { value -> controlSize = value; preferences.edit().putInt("virtual_control_size", value).apply() },
+                            controlOpacity = controlOpacity,
+                            onControlOpacityChange = { value -> controlOpacity = value; preferences.edit().putInt("virtual_control_opacity", value).apply() },
+                            hideControlsWithController = hideControlsWithController,
+                            onHideControlsChange = { value -> hideControlsWithController = value; preferences.edit().putBoolean("hide_controls_with_controller", value).apply() },
+                            controllerConnected = controllerConnected,
+                            compatibilityMode = compatibilityMode,
+                            onCompatibilityModeChange = { value -> compatibilityMode = value; preferences.edit().putBoolean("compatibility_mode", value).apply() },
+                            disableOverscanCrop = disableOverscanCrop,
+                            onDisableOverscanCropChange = { value -> disableOverscanCrop = value; preferences.edit().putBoolean("disable_overscan_crop", value).apply() }
                         )
                     }
 
