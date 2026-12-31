@@ -40,7 +40,11 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import java.io.File
+import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import org.json.JSONArray
 
 private val Background = Color(0xFF090B16)
 private val Panel = Color(0xFF171B2B)
@@ -218,6 +222,190 @@ private data class GameEntry(
     val file: File,
     val title: String
 )
+
+private data class AutoCheat(
+    val index: Int,
+    val description: String,
+    val code: String,
+    val source: String
+)
+
+private data class CheatSearchResult(
+    val identity: String,
+    val cheats: List<AutoCheat>,
+    val message: String
+)
+
+private fun discDataFile(gameFile: File): File? {
+    if (!gameFile.extension.equals("cue", true)) return gameFile
+    return try {
+        val line = gameFile.readLines().firstOrNull {
+            it.trim().startsWith("FILE", true)
+        } ?: return null
+        val match = Regex("""(?i)^\\s*FILE\\s+(?:"([^"]+)"|(.+?))\\s+(?:BINARY|MOTOROLA|WAVE|MP3|AIFF)\\s*$""").find(line)
+            ?: return null
+        val name = match.groupValues[1].ifBlank { match.groupValues[2].trim() }
+        File(gameFile.parentFile, name).takeIf { it.isFile }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun identifyPs1Serial(gameFile: File): String? {
+    val dataFile = discDataFile(gameFile) ?: return null
+    if (!dataFile.isFile || dataFile.extension.lowercase(Locale.ROOT) in setOf("chd", "pbp", "m3u")) return null
+    val serialPattern = Regex("""(?i)(SCUS|SLUS|SLES|SCES|SLPS|SLPM|SCPS|PAPX)[_-]?(\\d{3,5})(?:[._-](\\d{2}))?""")
+    return try {
+        RandomAccessFile(dataFile, "r").use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            var carry = ""
+            var found: String? = null
+            while (found == null) {
+                val count = input.read(buffer)
+                if (count <= 0) break
+                val chunk = carry + String(buffer, 0, count, Charsets.ISO_8859_1)
+                val bootAt = chunk.indexOf("BOOT", ignoreCase = true)
+                val bootMatch = if (bootAt >= 0) {
+                    serialPattern.find(chunk.substring(bootAt, minOf(chunk.length, bootAt + 320)))
+                } else null
+                val match = bootMatch ?: serialPattern.find(chunk)
+                if (match != null) {
+                    val digits = match.groupValues[2] + match.groupValues[3]
+                    found = match.groupValues[1].uppercase(Locale.ROOT) + "-" + digits
+                }
+                carry = chunk.takeLast(160)
+            }
+            found
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun cheatRegion(serial: String?): String? {
+    val prefix = serial?.substringBefore('-')?.uppercase(Locale.ROOT) ?: return null
+    return when (prefix) {
+        "SCUS", "SLUS" -> "USA"
+        "SCES", "SLES" -> "Europe"
+        "SLPS", "SLPM", "SCPS" -> "Japan"
+        "PAPX" -> "Japan"
+        else -> null
+    }
+}
+
+private fun normalizeCheatTitle(value: String): String {
+    return value.substringBeforeLast('.', value)
+        .replace(Regex("""\\([^)]*\\)|\\[[^]]*]"""), " ")
+        .lowercase(Locale.ROOT)
+        .replace(Regex("[^a-z0-9]"), "")
+}
+
+private fun httpText(url: String): String {
+    val connection = (URL(url).openConnection() as HttpURLConnection)
+    connection.connectTimeout = 12000
+    connection.readTimeout = 18000
+    connection.setRequestProperty("User-Agent", "SPPL1-Android")
+    connection.setRequestProperty("Accept", "application/vnd.github+json")
+    return try {
+        connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+    } finally {
+        connection.disconnect()
+    }
+}
+
+private fun loadCheatCatalog(context: Context): JSONArray {
+    val cache = File(context.filesDir, "cheats/ps1-cheat-index.json")
+    if (cache.isFile && System.currentTimeMillis() - cache.lastModified() < 24L * 60L * 60L * 1000L) {
+        return JSONArray(cache.readText())
+    }
+    val entries = JSONArray()
+    var page = 1
+    while (page <= 12) {
+        val json = JSONArray(httpText(
+            "https://api.github.com/repos/libretro/libretro-database/contents/cht/Sony%20-%20PlayStation?per_page=1000&page=" + page
+        ))
+        if (json.length() == 0) break
+        for (i in 0 until json.length()) {
+            val item = json.optJSONObject(i) ?: continue
+            if (item.optString("name").endsWith(".cht", true)) {
+                val row = org.json.JSONObject()
+                row.put("name", item.optString("name"))
+                row.put("url", item.optString("download_url"))
+                entries.put(row)
+            }
+        }
+        if (json.length() < 1000) break
+        page++
+    }
+    cache.parentFile?.mkdirs()
+    cache.writeText(entries.toString())
+    return entries
+}
+
+private fun parseCheatFile(text: String, source: String, firstIndex: Int): List<AutoCheat> {
+    val count = Regex("""(?m)^\\s*cheats\\s*=\\s*(\\d+)""").find(text)
+        ?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    val result = mutableListOf<AutoCheat>()
+    for (i in 0 until count.coerceAtMost(500)) {
+        val desc = Regex("""(?m)^\\s*cheat${i}_desc\\s*=\\s*"([^"]*)" """.trimEnd())
+            .find(text)?.groupValues?.get(1)
+        val code = Regex("""(?m)^\\s*cheat${i}_code\\s*=\\s*"([^"]*)" """.trimEnd())
+            .find(text)?.groupValues?.get(1)
+        if (!desc.isNullOrBlank() && !code.isNullOrBlank()) {
+            result.add(AutoCheat(firstIndex + result.size, desc, code, source))
+        }
+    }
+    return result
+}
+
+private fun searchAutomaticCheats(context: Context, gameFile: File, gameTitle: String): CheatSearchResult {
+    val serial = identifyPs1Serial(gameFile)
+    val region = cheatRegion(serial)
+    val identity = if (serial != null) {
+        "Serial: " + serial + (region?.let { " • " + it } ?: "")
+    } else {
+        "Serial não identificado • região não confirmada"
+    }
+    return try {
+        val titleKey = normalizeCheatTitle(gameTitle)
+        if (titleKey.length < 4) {
+            return CheatSearchResult(identity, emptyList(), "Nome do arquivo insuficiente para localizar cheats. Renomeie o jogo com o título.")
+        }
+        val catalog = loadCheatCatalog(context)
+        val candidates = mutableListOf<Pair<String, String>>()
+        for (i in 0 until catalog.length()) {
+            val item = catalog.optJSONObject(i) ?: continue
+            val name = item.optString("name")
+            val base = normalizeCheatTitle(name)
+            val titleMatch = base.startsWith(titleKey) || titleKey.startsWith(base.take( maxOf(4, minOf(base.length, titleKey.length)) ))
+            if (!titleMatch) continue
+            val lower = name.lowercase(Locale.ROOT)
+            if (region != null) {
+                val regionMatch = when (region) {
+                    "USA" -> lower.contains("(usa)") || lower.contains("(north america)")
+                    "Europe" -> lower.contains("(europe)") || lower.contains("(uk)") || lower.contains("(germany)") || lower.contains("(spain)") || lower.contains("(france)") || lower.contains("(italy)")
+                    "Japan" -> lower.contains("(japan)")
+                    else -> false
+                }
+                if (!regionMatch) continue
+            }
+            candidates.add(name to item.optString("url"))
+        }
+        if (candidates.isEmpty()) {
+            val detail = if (region == null) "região não confirmada" else "região " + region
+            return CheatSearchResult(identity, emptyList(), "Nenhum pacote encontrado para esse título e " + detail + ".")
+        }
+        val cheats = mutableListOf<AutoCheat>()
+        for ((name, url) in candidates.take(8)) {
+            if (url.isBlank()) continue
+            val downloaded = httpText(url)
+            cheats.addAll(parseCheatFile(downloaded, name, cheats.size))
+        }
+        CheatSearchResult(identity, cheats, if (cheats.isEmpty()) "Arquivos encontrados, mas sem códigos compatíveis para importar." else candidates.size.toString() + " pacote(s) da região correspondente • " + cheats.size + " cheats encontrados.")
+    } catch (error: Exception) {
+        CheatSearchResult(identity, emptyList(), "Falha ao consultar a base online: " + (error.message ?: "erro de rede"))
+    }
+}
 
 private data class TreeItem(
     val id: String,
@@ -884,6 +1072,11 @@ private fun SPPL1App(
     var paused by remember { mutableStateOf(false) }
     var pauseMessage by remember { mutableStateOf("") }
     var cheatCode by remember { mutableStateOf("") }
+    var cheatIdentity by remember { mutableStateOf("Identificação ainda não realizada.") }
+    var cheatStatus by remember { mutableStateOf("Os cheats serão procurados ao carregar um jogo.") }
+    var cheatLoading by remember { mutableStateOf(false) }
+    var automaticCheats by remember { mutableStateOf<List<AutoCheat>>(emptyList()) }
+    val activeAutomaticCheats = remember { mutableStateListOf<Int>() }
 
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
@@ -1005,6 +1198,20 @@ private fun SPPL1App(
                     selectedGame = game
                     paused = false
                     gameplay = true
+                    automaticCheats = emptyList()
+                    activeAutomaticCheats.clear()
+                    cheatIdentity = "Lendo identificação do disco..."
+                    cheatStatus = "Buscando códigos específicos para o jogo..."
+                    cheatLoading = true
+                    Thread {
+                        val found = searchAutomaticCheats(context, game.file, game.title)
+                        activity.runOnUiThread {
+                            cheatIdentity = found.identity
+                            automaticCheats = found.cheats
+                            cheatStatus = found.message
+                            cheatLoading = false
+                        }
+                    }.start()
                 } else {
                     activity.requestedOrientation =
                         ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -1140,23 +1347,57 @@ private fun SPPL1App(
                                 Spacer(Modifier.width(8.dp)); Text("Carregar estado")
                             }
                             HorizontalDivider(color = Color.DarkGray)
-                            Text("Cheats", color = White, fontSize = 18.sp)
+                            Text("Cheats automáticos", color = White, fontSize = 18.sp)
+                            Text(cheatIdentity, color = Color.LightGray, fontSize = 12.sp)
+                            if (cheatLoading) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                            Text(cheatStatus, color = if (automaticCheats.isEmpty()) Color.LightGray else Color(0xFF80DFA8), fontSize = 12.sp)
+                            if (automaticCheats.isNotEmpty()) {
+                                automaticCheats.forEach { cheat ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(cheat.description, color = White, fontSize = 13.sp)
+                                            Text(cheat.source, color = Color.LightGray, fontSize = 10.sp, maxLines = 1)
+                                        }
+                                        Switch(
+                                            checked = activeAutomaticCheats.contains(cheat.index),
+                                            onCheckedChange = { enabled ->
+                                                setCheat(cheat.index, enabled, cheat.code)
+                                                if (enabled) {
+                                                    if (!activeAutomaticCheats.contains(cheat.index)) activeAutomaticCheats.add(cheat.index)
+                                                } else {
+                                                    activeAutomaticCheats.remove(cheat.index)
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedButton(onClick = {
+                                resetCheats()
+                                activeAutomaticCheats.clear()
+                                pauseMessage = "Todos os cheats foram desativados."
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Desativar todos os cheats") }
+                            Text("Fonte: Libretro Database • CC BY-SA 4.0. Os códigos podem variar entre revisões; confirme a região identificada antes de ativar.", color = Color.LightGray, fontSize = 10.sp)
+                            HorizontalDivider(color = Color.DarkGray)
+                            Text("Cheat manual (avançado)", color = White, fontSize = 14.sp)
                             OutlinedTextField(
                                 value = cheatCode,
                                 onValueChange = { cheatCode = it },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Código do cheat") }
+                                label = { Text("Código compatível com PCSX-ReARMed") }
                             )
                             Button(onClick = {
                                 if (cheatCode.isNotBlank()) {
-                                    setCheat(0, true, cheatCode.trim())
-                                    pauseMessage = "Código enviado ao núcleo. O formato precisa ser compatível."
+                                    val index = automaticCheats.size
+                                    setCheat(index, true, cheatCode.trim())
+                                    pauseMessage = "Código manual enviado ao núcleo."
                                 } else pauseMessage = "Digite um código primeiro."
-                            }, modifier = Modifier.fillMaxWidth()) { Text("Aplicar cheat") }
-                            OutlinedButton(onClick = {
-                                resetCheats()
-                                pauseMessage = "Todos os cheats foram desativados."
-                            }, modifier = Modifier.fillMaxWidth()) { Text("Desativar cheats") }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Aplicar código manual") }
                             HorizontalDivider(color = Color.DarkGray)
                             Text("Gráficos e tela", color = White, fontSize = 18.sp)
                             Text("Proporção atual: $ratio", color = Color.LightGray)
