@@ -1395,7 +1395,7 @@ private fun SPPL1App(
                     }
                 }
 
-                if (paused) {
+                if (paused && !editingControls) {
                     Box(
                         modifier = Modifier.fillMaxSize().background(Color(0xD9090B16)).zIndex(3f),
                         contentAlignment = Alignment.Center
