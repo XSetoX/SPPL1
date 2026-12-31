@@ -1098,69 +1098,19 @@ static void videoCallback(
         return;
     }
 
-    // Limpa o buffer inteiro e desenha o quadro completo, preservando a proporção.
-    // A cópia antiga limitava largura/altura com min(), podendo cortar o quadro
-    // quando o buffer Android retornava dimensões diferentes das solicitadas.
-    const size_t destinationPixels =
-        static_cast<size_t>(buffer.stride) *
-        static_cast<size_t>(buffer.height);
-    std::memset(destination, 0, destinationPixels * 4);
-    for (size_t pixel = 0; pixel < destinationPixels; ++pixel) {
-        destination[pixel * 4 + 3] = 255;
-    }
-
-    unsigned renderWidth = static_cast<unsigned>(buffer.width);
-    unsigned renderHeight = static_cast<unsigned>(buffer.height);
-    const uint64_t targetAspectLeft =
-        static_cast<uint64_t>(buffer.width) * height;
-    const uint64_t targetAspectRight =
-        static_cast<uint64_t>(buffer.height) * width;
-
-    if (targetAspectLeft > targetAspectRight) {
-        renderWidth = static_cast<unsigned>(
-            static_cast<uint64_t>(buffer.height) * width / height
-        );
-    } else {
-        renderHeight = static_cast<unsigned>(
-            static_cast<uint64_t>(buffer.width) * height / width
-        );
-    }
-
-    renderWidth = std::max(1u, std::min(
-        renderWidth, static_cast<unsigned>(buffer.width)
-    ));
-    renderHeight = std::max(1u, std::min(
-        renderHeight, static_cast<unsigned>(buffer.height)
-    ));
-
-    const unsigned offsetX =
-        (static_cast<unsigned>(buffer.width) - renderWidth) / 2;
-    const unsigned offsetY =
-        (static_cast<unsigned>(buffer.height) - renderHeight) / 2;
-
-    for (unsigned y = 0; y < renderHeight; ++y) {
-        const unsigned sourceY = static_cast<unsigned>(
-            static_cast<uint64_t>(y) * height / renderHeight
-        );
+    // Copia os pixels sem reamostragem. A superfície recebe a resolução do quadro
+    // do núcleo; a TextureView faz o ajuste final para o tamanho visual.
+    const unsigned copyWidth = std::min(width, static_cast<unsigned>(buffer.width));
+    const unsigned copyHeight = std::min(height, static_cast<unsigned>(buffer.height));
+    for (unsigned y = 0; y < copyHeight; ++y) {
         const uint8_t* sourceRow = lastVideoFrame.data() +
-            static_cast<size_t>(sourceY) * width * 4;
+            static_cast<size_t>(y) * width * 4;
         uint8_t* destinationRow = destination +
-            (static_cast<size_t>(y + offsetY) * buffer.stride + offsetX) * 4;
-
-        for (unsigned x = 0; x < renderWidth; ++x) {
-            const unsigned sourceX = static_cast<unsigned>(
-                static_cast<uint64_t>(x) * width / renderWidth
-            );
-            std::memcpy(
-                destinationRow + static_cast<size_t>(x) * 4,
-                sourceRow + static_cast<size_t>(sourceX) * 4,
-                4
-            );
-        }
+            static_cast<size_t>(y) * buffer.stride * 4;
+        std::memcpy(destinationRow, sourceRow, static_cast<size_t>(copyWidth) * 4);
     }
-
-    videoLastRenderWidth.store(static_cast<int>(renderWidth));
-    videoLastRenderHeight.store(static_cast<int>(renderHeight));
+    videoLastRenderWidth.store(static_cast<int>(copyWidth));
+    videoLastRenderHeight.store(static_cast<int>(copyHeight));
 
     int postResult = ANativeWindow_unlockAndPost(videoWindow);
 
