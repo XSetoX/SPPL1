@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#include <cstdio>
+#include <cctype>
 #include <cstdarg>
 #include <vector>
 #include <array>
@@ -49,6 +51,8 @@ using retro_get_system_av_info_fn = void (*)(retro_system_av_info*);
 using retro_serialize_size_fn = size_t (*)();
 using retro_serialize_fn = bool (*)(void*, size_t);
 using retro_unserialize_fn = bool (*)(const void*, size_t);
+using retro_get_memory_data_fn = void* (*)(unsigned);
+using retro_get_memory_size_fn = size_t (*)(unsigned);
 using retro_cheat_reset_fn = void (*)();
 using retro_cheat_set_fn = void (*)(unsigned, bool, const char*);
 
@@ -77,6 +81,8 @@ static retro_get_system_av_info_fn coreGetAVInfo = nullptr;
 static retro_serialize_size_fn coreSerializeSize = nullptr;
 static retro_serialize_fn coreSerialize = nullptr;
 static retro_unserialize_fn coreUnserialize = nullptr;
+static retro_get_memory_data_fn coreGetMemoryData = nullptr;
+static retro_get_memory_size_fn coreGetMemorySize = nullptr;
 static retro_cheat_reset_fn coreCheatReset = nullptr;
 static retro_cheat_set_fn coreCheatSet = nullptr;
 static std::mutex coreExecutionMutex;
@@ -90,6 +96,92 @@ static std::vector<uint8_t> gameData;
 static std::string systemDirectory;
 static std::string saveDirectory;
 static std::string contentDirectory;
+
+static std::string activeSaveRamPath;
+static std::string saveRamStatus = "Cartão de memória ainda não utilizado.";
+
+static bool saveRamToDisk() {
+    if (!gameLoaded || !coreGetMemoryData || !coreGetMemorySize || activeSaveRamPath.empty()) {
+        saveRamStatus = "Este núcleo não disponibilizou a memória de salvamento.";
+        return false;
+    }
+    void* memory = coreGetMemoryData(RETRO_MEMORY_SAVE_RAM);
+    const size_t size = coreGetMemorySize(RETRO_MEMORY_SAVE_RAM);
+    if (!memory || size == 0 || size > 64u * 1024u * 1024u) {
+        saveRamStatus = "O núcleo ainda não disponibilizou dados do cartão.";
+        return false;
+    }
+    const std::string temporaryPath = activeSaveRamPath + ".tmp";
+    std::ofstream output(temporaryPath, std::ios::binary | std::ios::trunc);
+    if (!output) {
+        saveRamStatus = "Não foi possível criar o arquivo do cartão.";
+        return false;
+    }
+    output.write(static_cast<const char*>(memory), static_cast<std::streamsize>(size));
+    output.flush();
+    const bool written = output.good();
+    output.close();
+    if (!written) {
+        std::remove(temporaryPath.c_str());
+        saveRamStatus = "Falha ao gravar os dados do cartão.";
+        return false;
+    }
+    if (std::rename(temporaryPath.c_str(), activeSaveRamPath.c_str()) != 0) {
+        std::remove(activeSaveRamPath.c_str());
+        if (std::rename(temporaryPath.c_str(), activeSaveRamPath.c_str()) != 0) {
+            std::remove(temporaryPath.c_str());
+            saveRamStatus = "Não foi possível finalizar o arquivo do cartão.";
+            return false;
+        }
+    }
+    saveRamStatus = "Cartão de memória salvo (" + std::to_string(size) + " bytes).";
+    return true;
+}
+
+static void loadRamFromDisk() {
+    if (!gameLoaded || !coreGetMemoryData || !coreGetMemorySize || activeSaveRamPath.empty()) {
+        saveRamStatus = "O núcleo não oferece acesso ao cartão de memória.";
+        return;
+    }
+    void* memory = coreGetMemoryData(RETRO_MEMORY_SAVE_RAM);
+    const size_t memorySize = coreGetMemorySize(RETRO_MEMORY_SAVE_RAM);
+    if (!memory || memorySize == 0 || memorySize > 64u * 1024u * 1024u) {
+        saveRamStatus = "O núcleo não disponibilizou o cartão após carregar o jogo.";
+        return;
+    }
+    std::ifstream input(activeSaveRamPath, std::ios::binary);
+    if (!input) {
+        saveRamStatus = "Cartão novo: ainda não existe arquivo de salvamento.";
+        return;
+    }
+    input.seekg(0, std::ios::end);
+    const std::streamoff fileSize = input.tellg();
+    input.seekg(0, std::ios::beg);
+    if (fileSize <= 0) {
+        saveRamStatus = "Arquivo de cartão vazio; será criado um novo.";
+        return;
+    }
+    const size_t bytes = std::min(static_cast<size_t>(fileSize), memorySize);
+    input.read(static_cast<char*>(memory), static_cast<std::streamsize>(bytes));
+    if (!input.good() && !input.eof()) {
+        saveRamStatus = "Falha ao ler o cartão de memória existente.";
+        return;
+    }
+    saveRamStatus = "Cartão de memória carregado (" + std::to_string(bytes) + " bytes).";
+}
+
+static std::string makeSaveRamPath(const char* gamePath) {
+    std::string name = gamePath ? gamePath : "playstation";
+    const size_t slash = name.find_last_of("/\\");
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    const size_t dot = name.find_last_of('.');
+    if (dot != std::string::npos) name = name.substr(0, dot);
+    for (char& ch : name) {
+        if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_')) ch = '_';
+    }
+    if (name.empty()) name = "playstation";
+    return saveDirectory + "/" + name + ".srm";
+}
 
 static ANativeWindow* videoWindow = nullptr;
 static std::mutex videoMutex;
@@ -620,6 +712,7 @@ static void startEmulation(double fps) {
         using Clock = std::chrono::steady_clock;
 
         auto nextFrame = Clock::now();
+        auto nextSave = nextFrame + std::chrono::seconds(5);
 
         while (emulationRunning.load()) {
             if (emulationPaused.load()) {
@@ -640,6 +733,11 @@ static void startEmulation(double fps) {
                     continue;
                 }
                 coreRun();
+                const auto saveCheck = Clock::now();
+                if (saveCheck >= nextSave) {
+                    saveRamToDisk();
+                    nextSave = saveCheck + std::chrono::seconds(5);
+                }
             }
 
             const double effectiveFps = fps * std::clamp(
@@ -1085,14 +1183,14 @@ static void stopGameInternal() {
     stopEmulation();
     closeAudio();
     resetJoypad();
-
-    if (gameLoaded && coreUnloadGame) {
-        coreUnloadGame();
+    {
+        std::lock_guard<std::mutex> lock(coreExecutionMutex);
+        if (gameLoaded) saveRamToDisk();
+        if (gameLoaded && coreUnloadGame) coreUnloadGame();
+        gameLoaded = false;
+        gameData.clear();
     }
-
-    gameLoaded = false;
-    gameData.clear();
-
+    activeSaveRamPath.clear();
     resetVideoGeometry();
 }
 
@@ -1132,6 +1230,8 @@ static void closeCore() {
     coreSerializeSize = nullptr;
     coreSerialize = nullptr;
     coreUnserialize = nullptr;
+    coreGetMemoryData = nullptr;
+    coreGetMemorySize = nullptr;
     coreCheatReset = nullptr;
     coreCheatSet = nullptr;
 
@@ -1319,6 +1419,22 @@ Java_com_sppl1_emulator_MainActivity_nativeSetCoreOption(
     env->ReleaseStringUTFChars(key, keyChars);
     env->ReleaseStringUTFChars(value, valueChars);
     return updated ? JNI_TRUE : JNI_FALSE;
+}
+
+// --------------------------------------------------
+// GRAVAR CARTÃO DE MEMÓRIA SOB DEMANDA
+// --------------------------------------------------
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeFlushSaveRam(
+    JNIEnv* env,
+    jobject
+) {
+    std::lock_guard<std::mutex> lock(coreExecutionMutex);
+    if (!gameLoaded) return env->NewStringUTF("Nenhum jogo carregado para salvar.");
+    saveRamToDisk();
+    return env->NewStringUTF(saveRamStatus.c_str());
 }
 
 // --------------------------------------------------
@@ -1605,6 +1721,12 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     coreUnserialize = reinterpret_cast<retro_unserialize_fn>(
         dlsym(coreHandle, "retro_unserialize")
     );
+    coreGetMemoryData = reinterpret_cast<retro_get_memory_data_fn>(
+        dlsym(coreHandle, "retro_get_memory_data")
+    );
+    coreGetMemorySize = reinterpret_cast<retro_get_memory_size_fn>(
+        dlsym(coreHandle, "retro_get_memory_size")
+    );
     coreCheatReset = reinterpret_cast<retro_cheat_reset_fn>(
         dlsym(coreHandle, "retro_cheat_reset")
     );
@@ -1724,6 +1846,7 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
         gameInfo.size = gameData.size();
     }
 
+    const std::string requestedSavePath = makeSaveRamPath(gamePath);
     bool success = coreLoadGame(&gameInfo);
 
     env->ReleaseStringUTFChars(path, gamePath);
@@ -1737,6 +1860,8 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadGame(
     }
 
     gameLoaded = true;
+    activeSaveRamPath = requestedSavePath;
+    loadRamFromDisk();
 
     retro_system_av_info avInfo = {};
     coreGetAVInfo(&avInfo);
