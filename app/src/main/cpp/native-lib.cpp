@@ -45,6 +45,11 @@ using retro_load_game_fn = bool (*)(const retro_game_info*);
 using retro_unload_game_fn = void (*)();
 using retro_run_fn = void (*)();
 using retro_get_system_av_info_fn = void (*)(retro_system_av_info*);
+using retro_serialize_size_fn = size_t (*)();
+using retro_serialize_fn = bool (*)(void*, size_t);
+using retro_unserialize_fn = bool (*)(const void*, size_t);
+using retro_cheat_reset_fn = void (*)();
+using retro_cheat_set_fn = void (*)(unsigned, bool, const char*);
 
 // --------------------------------------------------
 // ESTADO GLOBAL DO NÚCLEO
@@ -68,6 +73,12 @@ static retro_load_game_fn coreLoadGame = nullptr;
 static retro_unload_game_fn coreUnloadGame = nullptr;
 static retro_run_fn coreRun = nullptr;
 static retro_get_system_av_info_fn coreGetAVInfo = nullptr;
+static retro_serialize_size_fn coreSerializeSize = nullptr;
+static retro_serialize_fn coreSerialize = nullptr;
+static retro_unserialize_fn coreUnserialize = nullptr;
+static retro_cheat_reset_fn coreCheatReset = nullptr;
+static retro_cheat_set_fn coreCheatSet = nullptr;
+static std::mutex coreExecutionMutex;
 
 static retro_system_info systemInfo = {};
 static std::vector<uint8_t> gameData;
@@ -622,7 +633,13 @@ static void startEmulation(double fps) {
                 break;
             }
 
-            coreRun();
+            {
+                std::lock_guard<std::mutex> coreLock(coreExecutionMutex);
+                if (!emulationRunning.load() || emulationPaused.load()) {
+                    continue;
+                }
+                coreRun();
+            }
 
             nextFrame += frameDuration;
 
@@ -1052,6 +1069,11 @@ static void closeCore() {
     coreUnloadGame = nullptr;
     coreRun = nullptr;
     coreGetAVInfo = nullptr;
+    coreSerializeSize = nullptr;
+    coreSerialize = nullptr;
+    coreUnserialize = nullptr;
+    coreCheatReset = nullptr;
+    coreCheatSet = nullptr;
 
     systemInfo = {};
 }
@@ -1193,6 +1215,109 @@ Java_com_sppl1_emulator_MainActivity_nativeStopGame(
     return env->NewStringUTF(
         "Jogo encerrado. Núcleo permanece carregado."
     );
+}
+
+// --------------------------------------------------
+// SAVE STATES E CHEATS
+// --------------------------------------------------
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeSaveState(
+    JNIEnv* env,
+    jobject,
+    jstring path
+) {
+    if (!gameLoaded || !coreSerializeSize || !coreSerialize || !path) {
+        return env->NewStringUTF("Save State não suportado pelo núcleo ou jogo não carregado.");
+    }
+
+    const char* chars = env->GetStringUTFChars(path, nullptr);
+    if (!chars) return env->NewStringUTF("Caminho de salvamento inválido.");
+    std::string filePath(chars);
+    env->ReleaseStringUTFChars(path, chars);
+
+    std::lock_guard<std::mutex> lock(coreExecutionMutex);
+    const size_t size = coreSerializeSize();
+    if (size == 0 || size > 256u * 1024u * 1024u) {
+        return env->NewStringUTF("O núcleo informou um tamanho de estado inválido.");
+    }
+
+    std::vector<uint8_t> state(size);
+    if (!coreSerialize(state.data(), state.size())) {
+        return env->NewStringUTF("O núcleo não conseguiu criar o Save State.");
+    }
+
+    std::ofstream output(filePath, std::ios::binary | std::ios::trunc);
+    if (!output) return env->NewStringUTF("Não foi possível criar o arquivo de estado.");
+    output.write(reinterpret_cast<const char*>(state.data()),
+                 static_cast<std::streamsize>(state.size()));
+    if (!output.good()) return env->NewStringUTF("Falha ao gravar o Save State.");
+    return env->NewStringUTF("Save State salvo com sucesso.");
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeLoadState(
+    JNIEnv* env,
+    jobject,
+    jstring path
+) {
+    if (!gameLoaded || !coreUnserialize || !path) {
+        return env->NewStringUTF("Load State não suportado pelo núcleo ou jogo não carregado.");
+    }
+
+    const char* chars = env->GetStringUTFChars(path, nullptr);
+    if (!chars) return env->NewStringUTF("Caminho do estado inválido.");
+    std::string filePath(chars);
+    env->ReleaseStringUTFChars(path, chars);
+
+    std::ifstream input(filePath, std::ios::binary);
+    if (!input) return env->NewStringUTF("Nenhum Save State encontrado neste slot.");
+    std::vector<uint8_t> state(
+        (std::istreambuf_iterator<char>(input)),
+        std::istreambuf_iterator<char>()
+    );
+    if (state.empty() || state.size() > 256u * 1024u * 1024u) {
+        return env->NewStringUTF("Arquivo de estado vazio ou inválido.");
+    }
+
+    std::lock_guard<std::mutex> lock(coreExecutionMutex);
+    const bool loaded = coreUnserialize(state.data(), state.size());
+    return env->NewStringUTF(
+        loaded ? "Save State carregado com sucesso."
+               : "O núcleo recusou este arquivo de estado."
+    );
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeSetCheat(
+    JNIEnv* env,
+    jobject,
+    jint index,
+    jboolean enabled,
+    jstring code
+) {
+    if (!gameLoaded || !coreCheatSet || index < 0 || !code) return;
+    const char* chars = env->GetStringUTFChars(code, nullptr);
+    if (!chars) return;
+    {
+        std::lock_guard<std::mutex> lock(coreExecutionMutex);
+        coreCheatSet(static_cast<unsigned>(index), enabled == JNI_TRUE, chars);
+    }
+    env->ReleaseStringUTFChars(code, chars);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeResetCheats(
+    JNIEnv*,
+    jobject
+) {
+    if (!gameLoaded || !coreCheatReset) return;
+    std::lock_guard<std::mutex> lock(coreExecutionMutex);
+    coreCheatReset();
 }
 
 // --------------------------------------------------
@@ -1366,6 +1491,22 @@ Java_com_sppl1_emulator_MainActivity_nativeLoadCore(
     LOAD_FUNCTION(coreUnloadGame, "retro_unload_game")
     LOAD_FUNCTION(coreRun, "retro_run")
     LOAD_FUNCTION(coreGetAVInfo, "retro_get_system_av_info")
+
+    coreSerializeSize = reinterpret_cast<retro_serialize_size_fn>(
+        dlsym(coreHandle, "retro_serialize_size")
+    );
+    coreSerialize = reinterpret_cast<retro_serialize_fn>(
+        dlsym(coreHandle, "retro_serialize")
+    );
+    coreUnserialize = reinterpret_cast<retro_unserialize_fn>(
+        dlsym(coreHandle, "retro_unserialize")
+    );
+    coreCheatReset = reinterpret_cast<retro_cheat_reset_fn>(
+        dlsym(coreHandle, "retro_cheat_reset")
+    );
+    coreCheatSet = reinterpret_cast<retro_cheat_set_fn>(
+        dlsym(coreHandle, "retro_cheat_set")
+    );
 
 #undef LOAD_FUNCTION
 
