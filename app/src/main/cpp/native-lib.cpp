@@ -16,6 +16,7 @@
 #include <chrono>
 #include <algorithm>
 #include <condition_variable>
+#include <map>
 
 #include <android/log.h>
 #include <android/native_window.h>
@@ -79,6 +80,9 @@ static retro_unserialize_fn coreUnserialize = nullptr;
 static retro_cheat_reset_fn coreCheatReset = nullptr;
 static retro_cheat_set_fn coreCheatSet = nullptr;
 static std::mutex coreExecutionMutex;
+static std::mutex coreOptionsMutex;
+static std::map<std::string, std::string> coreOptions;
+static bool coreVariablesUpdated = false;
 
 static retro_system_info systemInfo = {};
 static std::vector<uint8_t> gameData;
@@ -685,6 +689,56 @@ static bool environmentCallback(
     void* data
 ) {
     switch (command) {
+        case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+            if (data) {
+                *static_cast<unsigned*>(data) = 0;
+                return true;
+            }
+            return false;
+
+        case RETRO_ENVIRONMENT_SET_VARIABLES:
+            if (data) {
+                auto* variables = static_cast<retro_variable*>(data);
+                std::lock_guard<std::mutex> lock(coreOptionsMutex);
+                for (retro_variable* item = variables; item && item->key; ++item) {
+                    if (!item->value) continue;
+                    std::string definition(item->value);
+                    const size_t separator = definition.find(';');
+                    if (separator == std::string::npos) continue;
+                    std::string choices = definition.substr(separator + 1);
+                    const size_t first = choices.find_first_not_of(" \\t");
+                    if (first != std::string::npos) choices.erase(0, first);
+                    const size_t end = choices.find('|');
+                    std::string defaultValue = choices.substr(0, end);
+                    if (!defaultValue.empty()) {
+                        coreOptions[item->key] = defaultValue;
+                    }
+                }
+                coreVariablesUpdated = true;
+                return true;
+            }
+            return false;
+
+        case RETRO_ENVIRONMENT_GET_VARIABLE:
+            if (data) {
+                auto* variable = static_cast<retro_variable*>(data);
+                std::lock_guard<std::mutex> lock(coreOptionsMutex);
+                auto found = coreOptions.find(variable->key ? variable->key : "");
+                if (found == coreOptions.end()) return false;
+                variable->value = found->second.c_str();
+                return true;
+            }
+            return false;
+
+        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+            if (data) {
+                std::lock_guard<std::mutex> lock(coreOptionsMutex);
+                *static_cast<bool*>(data) = coreVariablesUpdated;
+                coreVariablesUpdated = false;
+                return true;
+            }
+            return false;
+
         case RETRO_ENVIRONMENT_GET_CAN_DUPE:
             if (data) {
                 *static_cast<bool*>(data) = true;
@@ -1076,6 +1130,7 @@ static void closeCore() {
     coreCheatSet = nullptr;
 
     systemInfo = {};
+    { std::lock_guard<std::mutex> lock(coreOptionsMutex); coreOptions.clear(); coreVariablesUpdated = false; }
 }
 
 // --------------------------------------------------
@@ -1215,6 +1270,38 @@ Java_com_sppl1_emulator_MainActivity_nativeStopGame(
     return env->NewStringUTF(
         "Jogo encerrado. Núcleo permanece carregado."
     );
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_sppl1_emulator_MainActivity_nativeSetCoreOption(
+    JNIEnv* env,
+    jobject,
+    jstring key,
+    jstring value
+) {
+    if (!key || !value) return JNI_FALSE;
+    const char* keyChars = env->GetStringUTFChars(key, nullptr);
+    const char* valueChars = env->GetStringUTFChars(value, nullptr);
+    if (!keyChars || !valueChars) {
+        if (keyChars) env->ReleaseStringUTFChars(key, keyChars);
+        if (valueChars) env->ReleaseStringUTFChars(value, valueChars);
+        return JNI_FALSE;
+    }
+    bool updated = false;
+    {
+        std::lock_guard<std::mutex> executionLock(coreExecutionMutex);
+        std::lock_guard<std::mutex> optionsLock(coreOptionsMutex);
+        auto found = coreOptions.find(keyChars);
+        if (found != coreOptions.end()) {
+            found->second = valueChars;
+            coreVariablesUpdated = true;
+            updated = true;
+        }
+    }
+    env->ReleaseStringUTFChars(key, keyChars);
+    env->ReleaseStringUTFChars(value, valueChars);
+    return updated ? JNI_TRUE : JNI_FALSE;
 }
 
 // --------------------------------------------------
