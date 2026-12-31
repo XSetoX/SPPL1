@@ -17,6 +17,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.clickable
@@ -667,50 +670,50 @@ private fun VirtualButton(
     onDrag: (Float, Float) -> Unit = { _, _ -> }
 ) {
     var pressed by remember { mutableStateOf(false) }
+    val latestOnDrag by rememberUpdatedState(onDrag)
+
+    val touchModifier = if (editMode) {
+        Modifier.pointerInput(buttonId, editMode) {
+            detectDragGestures { change, dragAmount ->
+                change.consume()
+                latestOnDrag(dragAmount.x, dragAmount.y)
+            }
+        }
+    } else {
+        Modifier.pointerInteropFilter { event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (!pressed) {
+                        pressed = true
+                        setButton(buttonId, true)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_POINTER_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    if (pressed) {
+                        pressed = false
+                        setButton(buttonId, false)
+                    }
+                    true
+                }
+                else -> true
+            }
+        }
+    }
 
     Box(
         modifier = modifier
             .size(size.dp)
             .background(
-                if (editMode) Purple.copy(alpha = 0.78f)
+                if (editMode) Purple.copy(alpha = 0.9f)
                 else if (pressed) Purple.copy(alpha = 0.88f)
                 else ButtonColor.copy(alpha = 0.62f),
                 CircleShape
             )
-            .pointerInteropFilter { event ->
-                if (editMode) {
-                    false
-                } else {
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN,
-                        MotionEvent.ACTION_POINTER_DOWN -> {
-                            if (!pressed) {
-                                pressed = true
-                                setButton(buttonId, true)
-                            }
-                            true
-                        }
-                        MotionEvent.ACTION_UP,
-                        MotionEvent.ACTION_POINTER_UP,
-                        MotionEvent.ACTION_CANCEL -> {
-                            if (pressed) {
-                                pressed = false
-                                setButton(buttonId, false)
-                            }
-                            true
-                        }
-                        else -> true
-                    }
-                }
-            }
-            .pointerInput(editMode, buttonId) {
-                if (editMode) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        onDrag(dragAmount.x, dragAmount.y)
-                    }
-                }
-            },
+            .then(touchModifier),
         contentAlignment = Alignment.Center
     ) {
         if (label == "START") {
@@ -1290,15 +1293,14 @@ private fun SPPL1App(
     ) {
         if (gameplay) {
             LaunchedEffect(gameplay) {
-                activity.window.decorView.systemUiVisibility =
-                    (
-                        android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
-                            android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                            android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                            android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                            android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        )
+                WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+                val controller = WindowInsetsControllerCompat(
+                    activity.window,
+                    activity.window.decorView
+                )
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
             }
 
             Box(
@@ -1318,10 +1320,13 @@ private fun SPPL1App(
                     controlSize = controlSize,
                     editMode = editingControls,
                     onPositionChange = { id, x, y ->
-                        controlPositions[id] = x to y
+                        // Use the latest stored position, not the position captured when dragging began.
+                        val safeX = x.coerceIn(0.03f, 0.97f)
+                        val safeY = y.coerceIn(0.06f, 0.94f)
+                        controlPositions[id] = safeX to safeY
                         preferences.edit()
-                            .putFloat("control_x_" + id, x)
-                            .putFloat("control_y_" + id, y)
+                            .putFloat("control_x_" + id, safeX)
+                            .putFloat("control_y_" + id, safeY)
                             .apply()
                     }
                 )
@@ -1329,9 +1334,12 @@ private fun SPPL1App(
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .zIndex(2f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(6.dp)
+                        .background(Color(0x99090B16), RoundedCornerShape(28.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .zIndex(5f),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(
                         onClick = {
