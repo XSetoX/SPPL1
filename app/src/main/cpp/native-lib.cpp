@@ -109,6 +109,11 @@ static std::atomic<int> videoLastStride(0);
 static int configuredWindowWidth = 0;
 static int configuredWindowHeight = 0;
 
+// Último quadro RGBA válido para suporte a RETRO_ENVIRONMENT_GET_CAN_DUPE.
+static std::vector<uint8_t> lastVideoFrame;
+static unsigned lastVideoFrameWidth = 0;
+static unsigned lastVideoFrameHeight = 0;
+
 static void updateVideoGeometry(
     unsigned width,
     unsigned height
@@ -136,6 +141,9 @@ static void resetVideoDiagnostics() {
     videoPresentedFrames.store(0);
 
     videoLastPitch.store(0);
+    lastVideoFrame.clear();
+    lastVideoFrameWidth = 0;
+    lastVideoFrameHeight = 0;
     videoLastFormat.store(
         static_cast<int>(currentPixelFormat)
     );
@@ -783,36 +791,76 @@ static void videoCallback(
 ) {
     videoCallbacks.fetch_add(1);
 
-    if (!data || width == 0 || height == 0) {
+    if (width == 0 || height == 0 ||
+        width > 8192 || height > 8192) {
         videoNullFrames.fetch_add(1);
         return;
     }
 
-    if (width > 8192 || height > 8192) {
-        videoNullFrames.fetch_add(1);
-        return;
-    }
-
-    updateVideoGeometry(width, height);
-    videoLastPitch.store(
-        static_cast<unsigned>(
-            std::min(pitch, static_cast<size_t>(UINT32_MAX))
-        )
-    );
-    videoLastFormat.store(
-        static_cast<int>(currentPixelFormat)
-    );
+    const bool duplicateFrame = (data == nullptr);
 
     size_t bytesPerPixel =
         currentPixelFormat == RETRO_PIXEL_FORMAT_XRGB8888
             ? 4 : 2;
 
-    if (pitch < static_cast<size_t>(width) * bytesPerPixel) {
+    if (!duplicateFrame &&
+        pitch < static_cast<size_t>(width) * bytesPerPixel) {
         videoNullFrames.fetch_add(1);
         return;
     }
 
+    updateVideoGeometry(width, height);
+
+    if (!duplicateFrame) {
+        videoLastPitch.store(
+            static_cast<unsigned>(
+                std::min(pitch, static_cast<size_t>(UINT32_MAX))
+            )
+        );
+    }
+
+    videoLastFormat.store(static_cast<int>(currentPixelFormat));
+
     std::lock_guard<std::mutex> lock(videoMutex);
+
+    const size_t rgbaSize =
+        static_cast<size_t>(width) *
+        static_cast<size_t>(height) * 4;
+
+    if (duplicateFrame) {
+        // Libretro permite data == nullptr para repetir o quadro anterior.
+        if (lastVideoFrame.empty() ||
+            lastVideoFrameWidth != width ||
+            lastVideoFrameHeight != height ||
+            lastVideoFrame.size() != rgbaSize) {
+            videoNullFrames.fetch_add(1);
+            return;
+        }
+    } else {
+        const uint8_t* source =
+            static_cast<const uint8_t*>(data);
+
+        lastVideoFrame.resize(rgbaSize);
+
+        for (unsigned y = 0; y < height; ++y) {
+            const uint8_t* sourceRow = source +
+                static_cast<size_t>(y) * pitch;
+
+            uint8_t* destinationRow = lastVideoFrame.data() +
+                static_cast<size_t>(y) *
+                static_cast<size_t>(width) * 4;
+
+            for (unsigned x = 0; x < width; ++x) {
+                convertPixel(
+                    sourceRow + static_cast<size_t>(x) * bytesPerPixel,
+                    destinationRow + static_cast<size_t>(x) * 4
+                );
+            }
+        }
+
+        lastVideoFrameWidth = width;
+        lastVideoFrameHeight = height;
+    }
 
     if (!videoWindow) {
         videoWithoutSurface.fetch_add(1);
@@ -862,9 +910,6 @@ static void videoCallback(
     videoLastBufferHeight.store(buffer.height);
     videoLastStride.store(buffer.stride);
 
-    const uint8_t* source =
-        static_cast<const uint8_t*>(data);
-
     uint8_t* destination =
         static_cast<uint8_t*>(buffer.bits);
 
@@ -887,19 +932,19 @@ static void videoCallback(
     );
 
     for (unsigned y = 0; y < copyHeight; ++y) {
-        const uint8_t* sourceRow = source + y * pitch;
+        const uint8_t* sourceRow = lastVideoFrame.data() +
+            static_cast<size_t>(y) *
+            static_cast<size_t>(width) * 4;
 
-        uint8_t* destinationRow =
-            destination +
+        uint8_t* destinationRow = destination +
             static_cast<size_t>(y) *
             static_cast<size_t>(buffer.stride) * 4;
 
-        for (unsigned x = 0; x < copyWidth; ++x) {
-            convertPixel(
-                sourceRow + x * bytesPerPixel,
-                destinationRow + x * 4
-            );
-        }
+        std::memcpy(
+            destinationRow,
+            sourceRow,
+            static_cast<size_t>(copyWidth) * 4
+        );
     }
 
     int postResult = ANativeWindow_unlockAndPost(videoWindow);
