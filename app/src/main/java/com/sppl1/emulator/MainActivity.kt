@@ -219,8 +219,17 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // Descarrega o jogo antes de destruir a Activity para o núcleo
+        // poder gravar os dados pendentes do cartão de memória virtual.
         for (button in 0..15) {
             nativeSetButtonState(button, false)
+        }
+        try {
+            nativeSetEmulationSpeed(1f)
+            nativeSetEmulationPaused(false)
+            nativeStopGame()
+        } catch (_: Exception) {
+            // O núcleo pode já ter sido encerrado pelo sistema.
         }
         nativeSetSurface(null)
         super.onDestroy()
