@@ -213,6 +213,8 @@ static std::atomic<int> videoLastGeometryResult(0);
 static std::atomic<int> videoLastBufferWidth(0);
 static std::atomic<int> videoLastBufferHeight(0);
 static std::atomic<int> videoLastStride(0);
+static std::atomic<int> videoLastRenderWidth(0);
+static std::atomic<int> videoLastRenderHeight(0);
 
 static int configuredWindowWidth = 0;
 static int configuredWindowHeight = 0;
@@ -260,6 +262,8 @@ static void resetVideoDiagnostics() {
     videoLastBufferWidth.store(0);
     videoLastBufferHeight.store(0);
     videoLastStride.store(0);
+    videoLastRenderWidth.store(0);
+    videoLastRenderHeight.store(0);
 }
 
 // --------------------------------------------------
@@ -1094,31 +1098,69 @@ static void videoCallback(
         return;
     }
 
-    unsigned copyWidth = std::min(
-        width,
-        static_cast<unsigned>(buffer.width)
-    );
+    // Limpa o buffer inteiro e desenha o quadro completo, preservando a proporção.
+    // A cópia antiga limitava largura/altura com min(), podendo cortar o quadro
+    // quando o buffer Android retornava dimensões diferentes das solicitadas.
+    const size_t destinationPixels =
+        static_cast<size_t>(buffer.stride) *
+        static_cast<size_t>(buffer.height);
+    std::memset(destination, 0, destinationPixels * 4);
+    for (size_t pixel = 0; pixel < destinationPixels; ++pixel) {
+        destination[pixel * 4 + 3] = 255;
+    }
 
-    unsigned copyHeight = std::min(
-        height,
-        static_cast<unsigned>(buffer.height)
-    );
+    unsigned renderWidth = static_cast<unsigned>(buffer.width);
+    unsigned renderHeight = static_cast<unsigned>(buffer.height);
+    const uint64_t targetAspectLeft =
+        static_cast<uint64_t>(buffer.width) * height;
+    const uint64_t targetAspectRight =
+        static_cast<uint64_t>(buffer.height) * width;
 
-    for (unsigned y = 0; y < copyHeight; ++y) {
-        const uint8_t* sourceRow = lastVideoFrame.data() +
-            static_cast<size_t>(y) *
-            static_cast<size_t>(width) * 4;
-
-        uint8_t* destinationRow = destination +
-            static_cast<size_t>(y) *
-            static_cast<size_t>(buffer.stride) * 4;
-
-        std::memcpy(
-            destinationRow,
-            sourceRow,
-            static_cast<size_t>(copyWidth) * 4
+    if (targetAspectLeft > targetAspectRight) {
+        renderWidth = static_cast<unsigned>(
+            static_cast<uint64_t>(buffer.height) * width / height
+        );
+    } else {
+        renderHeight = static_cast<unsigned>(
+            static_cast<uint64_t>(buffer.width) * height / width
         );
     }
+
+    renderWidth = std::max(1u, std::min(
+        renderWidth, static_cast<unsigned>(buffer.width)
+    ));
+    renderHeight = std::max(1u, std::min(
+        renderHeight, static_cast<unsigned>(buffer.height)
+    ));
+
+    const unsigned offsetX =
+        (static_cast<unsigned>(buffer.width) - renderWidth) / 2;
+    const unsigned offsetY =
+        (static_cast<unsigned>(buffer.height) - renderHeight) / 2;
+
+    for (unsigned y = 0; y < renderHeight; ++y) {
+        const unsigned sourceY = static_cast<unsigned>(
+            static_cast<uint64_t>(y) * height / renderHeight
+        );
+        const uint8_t* sourceRow = lastVideoFrame.data() +
+            static_cast<size_t>(sourceY) * width * 4;
+        uint8_t* destinationRow = destination +
+            (static_cast<size_t>(y + offsetY) * buffer.stride + offsetX) * 4;
+
+        for (unsigned x = 0; x < renderWidth; ++x) {
+            const unsigned sourceX = static_cast<unsigned>(
+                static_cast<uint64_t>(x) * width / renderWidth
+            );
+            std::memcpy(
+                destinationRow + static_cast<size_t>(x) * 4,
+                sourceRow + static_cast<size_t>(sourceX) * 4,
+                4
+            );
+        }
+    }
+
+    videoLastRenderWidth.store(static_cast<int>(renderWidth));
+    videoLastRenderHeight.store(static_cast<int>(renderHeight));
 
     int postResult = ANativeWindow_unlockAndPost(videoWindow);
 
@@ -1294,6 +1336,8 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVideoGeometry(
 // 9 largura do buffer
 // 10 altura do buffer
 // 11 stride
+// 12 largura efetivamente renderizada
+// 13 altura efetivamente renderizada
 // --------------------------------------------------
 
 extern "C"
@@ -1302,7 +1346,7 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVideoDiagnostics(
     JNIEnv* env,
     jobject
 ) {
-    jint values[12] = {
+    jint values[14] = {
         static_cast<jint>(videoCallbacks.load()),
         static_cast<jint>(videoPresentedFrames.load()),
         static_cast<jint>(videoWithoutSurface.load()),
@@ -1314,16 +1358,18 @@ Java_com_sppl1_emulator_MainActivity_nativeGetVideoDiagnostics(
         static_cast<jint>(videoLastGeometryResult.load()),
         static_cast<jint>(videoLastBufferWidth.load()),
         static_cast<jint>(videoLastBufferHeight.load()),
-        static_cast<jint>(videoLastStride.load())
+        static_cast<jint>(videoLastStride.load()),
+        static_cast<jint>(videoLastRenderWidth.load()),
+        static_cast<jint>(videoLastRenderHeight.load())
     };
 
-    jintArray result = env->NewIntArray(12);
+    jintArray result = env->NewIntArray(14);
 
     if (!result) {
         return nullptr;
     }
 
-    env->SetIntArrayRegion(result, 0, 12, values);
+    env->SetIntArrayRegion(result, 0, 14, values);
     return result;
 }
 
