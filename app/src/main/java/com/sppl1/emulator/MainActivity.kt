@@ -154,6 +154,7 @@ class MainActivity : ComponentActivity() {
     external fun nativeLoadState(path: String): String
     external fun nativeSetCheat(index: Int, enabled: Boolean, code: String)
     external fun nativeResetCheats()
+    external fun nativeSetCoreOption(key: String, value: String): Boolean
     external fun nativeStopGame(): String
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -197,7 +198,8 @@ class MainActivity : ComponentActivity() {
                 saveState = ::nativeSaveState,
                 loadState = ::nativeLoadState,
                 setCheat = ::nativeSetCheat,
-                resetCheats = ::nativeResetCheats
+                resetCheats = ::nativeResetCheats,
+                setCoreOption = ::nativeSetCoreOption
             )
         }
     }
@@ -836,7 +838,8 @@ private fun SPPL1App(
     saveState: (String) -> String,
     loadState: (String) -> String,
     setCheat: (Int, Boolean, String) -> Unit,
-    resetCheats: () -> Unit
+    resetCheats: () -> Unit,
+    setCoreOption: (String, String) -> Boolean
 ) {
     val context = LocalContext.current
 
@@ -855,6 +858,9 @@ private fun SPPL1App(
         mutableStateOf(
             preferences.getString("screen_ratio", "4:3") ?: "4:3"
         )
+    }
+    var enhancedResolution by remember {
+        mutableStateOf(preferences.getBoolean("enhanced_resolution_2x", false))
     }
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -975,6 +981,10 @@ private fun SPPL1App(
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
 
         Thread {
+            setCoreOption(
+                "pcsx_rearmed_neon_enhancement_enable",
+                if (enhancedResolution) "enabled" else "disabled"
+            )
             val result = try {
                 loadGame(game.file.absolutePath)
             } catch (error: Exception) {
@@ -1154,8 +1164,35 @@ private fun SPPL1App(
                                     )
                                 }
                             }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Resolução aprimorada 2x", color = White)
+                                    Text(
+                                        "Aumenta a resolução interna 3D do PCSX-ReARMed; pode reduzir o desempenho.",
+                                        color = Color.LightGray, fontSize = 11.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = enhancedResolution,
+                                    onCheckedChange = { enabled ->
+                                        enhancedResolution = enabled
+                                        preferences.edit().putBoolean("enhanced_resolution_2x", enabled).apply()
+                                        val accepted = setCoreOption(
+                                            "pcsx_rearmed_neon_enhancement_enable",
+                                            if (enabled) "enabled" else "disabled"
+                                        )
+                                        pauseMessage = if (accepted)
+                                            "Opção 2x enviada ao núcleo. Pode ser necessário reiniciar o jogo."
+                                        else
+                                            "A opção será aplicada ao abrir o próximo jogo."
+                                    }
+                                )
+                            }
                             Text(
-                                "A escala interna 2x será conectada às opções reais do núcleo. O PCSX-ReARMed não oferece 4x interno nesta configuração.",
+                                "O PCSX-ReARMed oferece aprimoramento interno 2x, não 4x. 4x como ampliação de saída não equivale a renderização interna 4x.",
                                 color = Color.LightGray, fontSize = 11.sp
                             )
                             OutlinedButton(onClick = {
