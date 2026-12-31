@@ -242,7 +242,7 @@ private fun discDataFile(gameFile: File): File? {
         val line = gameFile.readLines().firstOrNull {
             it.trim().startsWith("FILE", true)
         } ?: return null
-        val match = Regex("""(?i)^\\s*FILE\\s+(?:"([^"]+)"|(.+?))\\s+(?:BINARY|MOTOROLA|WAVE|MP3|AIFF)\\s*$""").find(line)
+        val match = Regex("""(?i)^\s*FILE\s+(?:"([^"]+)"|(.+?))\s+(?:BINARY|MOTOROLA|WAVE|MP3|AIFF)\s*$""").find(line)
             ?: return null
         val name = match.groupValues[1].ifBlank { match.groupValues[2].trim() }
         File(gameFile.parentFile, name).takeIf { it.isFile }
@@ -254,7 +254,7 @@ private fun discDataFile(gameFile: File): File? {
 private fun identifyPs1Serial(gameFile: File): String? {
     val dataFile = discDataFile(gameFile) ?: return null
     if (!dataFile.isFile || dataFile.extension.lowercase(Locale.ROOT) in setOf("chd", "pbp", "m3u")) return null
-    val serialPattern = Regex("""(?i)(SCUS|SLUS|SLES|SCES|SLPS|SLPM|SCPS|PAPX)[_-]?(\\d{3,5})(?:[._-](\\d{2}))?""")
+    val serialPattern = Regex("""(?i)(SCUS|SLUS|SLES|SCES|SLPS|SLPM|SCPS|PAPX)[_-]?(\d{3,5})(?:[._-](\d{2}))?""")
     return try {
         RandomAccessFile(dataFile, "r").use { input ->
             val buffer = ByteArray(1024 * 1024)
@@ -295,7 +295,7 @@ private fun cheatRegion(serial: String?): String? {
 
 private fun normalizeCheatTitle(value: String): String {
     return value.substringBeforeLast('.', value)
-        .replace(Regex("""\\([^)]*\\)|\\[[^]]*]"""), " ")
+        .replace(Regex("""\([^)]*\)|\[[^]]*]"""), " ")
         .lowercase(Locale.ROOT)
         .replace(Regex("[^a-z0-9]"), "")
 }
@@ -320,9 +320,9 @@ private fun loadCheatCatalog(context: Context): JSONArray {
     }
     val entries = JSONArray()
     var page = 1
-    while (page <= 12) {
+    while (page <= 80) {
         val json = JSONArray(httpText(
-            "https://api.github.com/repos/libretro/libretro-database/contents/cht/Sony%20-%20PlayStation?per_page=1000&page=" + page
+            "https://api.github.com/repos/libretro/libretro-database/contents/cht/Sony%20-%20PlayStation?per_page=100&page=" + page
         ))
         if (json.length() == 0) break
         for (i in 0 until json.length()) {
@@ -334,7 +334,7 @@ private fun loadCheatCatalog(context: Context): JSONArray {
                 entries.put(row)
             }
         }
-        if (json.length() < 1000) break
+        if (json.length() < 100) break
         page++
     }
     cache.parentFile?.mkdirs()
@@ -343,13 +343,13 @@ private fun loadCheatCatalog(context: Context): JSONArray {
 }
 
 private fun parseCheatFile(text: String, source: String, firstIndex: Int): List<AutoCheat> {
-    val count = Regex("""(?m)^\\s*cheats\\s*=\\s*(\\d+)""").find(text)
+    val count = Regex("""(?m)^\s*cheats\s*=\s*(\d+)""").find(text)
         ?.groupValues?.get(1)?.toIntOrNull() ?: 0
     val result = mutableListOf<AutoCheat>()
     for (i in 0 until count.coerceAtMost(500)) {
-        val desc = Regex("""(?m)^\\s*cheat${i}_desc\\s*=\\s*"([^"]*)" """.trimEnd())
+        val desc = Regex("""(?m)^\s*cheat${i}_desc\s*=\s*"([^"]*)"\s*$""")
             .find(text)?.groupValues?.get(1)
-        val code = Regex("""(?m)^\\s*cheat${i}_code\\s*=\\s*"([^"]*)" """.trimEnd())
+        val code = Regex("""(?m)^\s*cheat${i}_code\s*=\s*"([^"]*)"\s*$""")
             .find(text)?.groupValues?.get(1)
         if (!desc.isNullOrBlank() && !code.isNullOrBlank()) {
             result.add(AutoCheat(firstIndex + result.size, desc, code, source))
