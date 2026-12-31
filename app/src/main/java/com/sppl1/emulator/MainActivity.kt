@@ -1203,7 +1203,7 @@ private fun SPPL1App(
                                         if (loadingGame) {
                                             "Carregando jogo..."
                                         } else {
-                                            gameStatus
+                                            gameStatus.lineSequence().firstOrNull().orEmpty()
                                         },
                                         color = Color.LightGray,
                                         fontSize = 13.sp
