@@ -257,121 +257,116 @@ private fun copySelectedTree(
 }
 
 private fun scanGames(directory: File): List<GameEntry> {
-    val supported = setOf(
-        "cue", "iso", "chd", "pbp", "img", "bin",
-        "mdf", "ccd", "m3u", "toc"
-    )
-
+    val supportedStandalone = setOf("iso", "chd", "pbp", "bin", "img", "mdf")
     val allFiles = directory.walkTopDown()
         .filter { it.isFile }
         .toList()
 
-    val referencedFiles = mutableSetOf<String>()
+    fun canonical(file: File): String = try {
+        file.canonicalPath
+    } catch (_: Exception) {
+        file.absolutePath
+    }
 
-    fun registerReference(parent: File?, reference: String) {
-        if (parent == null || reference.isBlank()) return
+    fun resolve(parent: File?, reference: String): File? {
+        if (parent == null || reference.isBlank()) return null
+        val cleaned = reference.trim().trim('"').replace('\\', File.separatorChar)
+        val candidate = File(parent, cleaned)
+        return candidate.takeIf { it.isFile }
+    }
 
+    val cueReferenced = mutableSetOf<String>()
+    val playlistReferenced = mutableSetOf<String>()
+    val validCueFiles = mutableListOf<File>()
+    val validPlaylists = mutableListOf<File>()
+
+    // Um CUE só entra na biblioteca se apontar para pelo menos uma faixa existente.
+    allFiles.filter { it.extension.equals("cue", true) }.forEach { cue ->
+        val tracks = mutableListOf<File>()
         try {
-            val referenced = File(parent, reference).canonicalFile
-            referencedFiles.add(referenced.absolutePath)
+            cue.forEachLine { line ->
+                val match = Regex(
+                    """(?i)^\s*FILE\s+(?:"([^"]+)"|(.+?))\s+(?:BINARY|MOTOROLA|WAVE|MP3|AIFF)\s*$"""
+                ).find(line)
+                val reference = match?.groupValues?.let {
+                    it.getOrNull(1)?.takeIf(String::isNotBlank)
+                        ?: it.getOrNull(2)?.trim()
+                }
+                if (!reference.isNullOrBlank()) {
+                    resolve(cue.parentFile, reference)?.let { tracks.add(it) }
+                }
+            }
         } catch (_: Exception) {
-            // Ignora referências inválidas.
+            // Arquivo CUE ilegível não é tratado como jogo.
+        }
+        if (tracks.isNotEmpty()) {
+            validCueFiles.add(cue)
+            tracks.forEach { cueReferenced.add(canonical(it)) }
         }
     }
 
-    // Arquivos de faixa referenciados dentro de CUE.
-    allFiles
-        .filter { it.extension.equals("cue", ignoreCase = true) }
-        .forEach { cue ->
-            try {
-                cue.forEachLine { line ->
-                    val match = Regex(
-                        """(?i)^\s*FILE\s+"([^"]+)" """
-                    ).find(line)
-
-                    val reference = match?.groupValues?.getOrNull(1)
-
-                    if (reference != null) {
-                        registerReference(cue.parentFile, reference)
-                    } else {
-                        val unquoted = Regex(
-                            """(?i)^\s*FILE\s+(.+?)\s+(?:BINARY|MOTOROLA|WAVE|MP3|AIFF)\s*$"""
-                        ).find(line)
-
-                        unquoted?.groupValues?.getOrNull(1)?.let {
-                            registerReference(cue.parentFile, it.trim())
-                        }
-                    }
+    // Uma playlist M3U só agrupa discos quando suas referências existem.
+    allFiles.filter { it.extension.equals("m3u", true) }.forEach { playlist ->
+        val discs = mutableListOf<File>()
+        try {
+            playlist.forEachLine { line ->
+                val reference = line.trim()
+                if (reference.isNotEmpty() && !reference.startsWith("#")) {
+                    resolve(playlist.parentFile, reference)?.let { discs.add(it) }
                 }
-            } catch (_: Exception) {
-                // O CUE continua disponível na biblioteca.
             }
+        } catch (_: Exception) {
+            // Playlist ilegível será ignorada.
+        }
+        if (discs.isNotEmpty()) {
+            validPlaylists.add(playlist)
+            discs.forEach { playlistReferenced.add(canonical(it)) }
+        }
+    }
+
+    val ccdFiles = allFiles.filter { it.extension.equals("ccd", true) }
+    val ccdImages = ccdFiles.mapNotNull { ccd ->
+        File(ccd.parentFile, ccd.nameWithoutExtension + ".img")
+            .takeIf { it.isFile }
+            ?.let(::canonical)
+    }.toSet()
+
+    return buildList {
+        validPlaylists.forEach { playlist ->
+            add(GameEntry(playlist, playlist.nameWithoutExtension))
         }
 
-    // Arquivos de disco referenciados em listas M3U.
-    allFiles
-        .filter { it.extension.equals("m3u", ignoreCase = true) }
-        .forEach { playlist ->
-            try {
-                playlist.forEachLine { line ->
-                    val reference = line.trim()
-
-                    if (
-                        reference.isNotEmpty() &&
-                        !reference.startsWith("#")
-                    ) {
-                        registerReference(
-                            playlist.parentFile,
-                            reference
-                        )
-                    }
-                }
-            } catch (_: Exception) {
-                // A lista continua disponível na biblioteca.
+        validCueFiles
+            .filter { canonical(it) !in playlistReferenced }
+            .forEach { cue ->
+                add(GameEntry(cue, cue.nameWithoutExtension))
             }
-        }
 
-    val ccdBases = allFiles
-        .filter { it.extension.equals("ccd", ignoreCase = true) }
-        .map {
-            File(
-                it.parentFile,
-                it.nameWithoutExtension + ".img"
-            ).absoluteFile.normalize().path
-        }
-        .toSet()
+        ccdFiles
+            .filter { ccd ->
+                File(ccd.parentFile, ccd.nameWithoutExtension + ".img").isFile &&
+                    canonical(ccd) !in playlistReferenced
+            }
+            .forEach { ccd ->
+                add(GameEntry(ccd, ccd.nameWithoutExtension))
+            }
 
-    return allFiles
-        .filter { file ->
+        allFiles.forEach { file ->
             val extension = file.extension.lowercase(Locale.ROOT)
-            val canonicalPath = try {
-                file.canonicalPath
-            } catch (_: Exception) {
-                file.absolutePath
-            }
+            val path = canonical(file)
 
-            if (extension !in supported) {
-                false
-            } else if (canonicalPath in referencedFiles) {
-                false
-            } else if (
-                extension == "img" &&
-                file.absoluteFile.normalize().path in ccdBases
-            ) {
-                false
-            } else {
-                true
-            }
+            if (extension !in supportedStandalone) return@forEach
+            if (path in cueReferenced || path in playlistReferenced) return@forEach
+            if (extension == "img" && path in ccdImages) return@forEach
+
+            // Se o disco já está agrupado por CUE, não exibe a faixa BIN separadamente.
+            if (extension == "bin" && path in cueReferenced) return@forEach
+
+            add(GameEntry(file, file.nameWithoutExtension.ifBlank { file.name }))
         }
-        .sortedBy { it.name.lowercase(Locale.ROOT) }
-        .map {
-            GameEntry(
-                it,
-                it.nameWithoutExtension.ifBlank { it.name }
-            )
-        }
+    }.distinctBy { canonical(it.file) }
+        .sortedBy { it.title.lowercase(Locale.ROOT) }
 }
-
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun VirtualButton(
@@ -616,9 +611,12 @@ private fun DisplaySettings(
     onRatioChange: (String) -> Unit,
     width: Int,
     height: Int,
-    diagnostics: IntArray
+    diagnostics: IntArray,
+    engineVersion: String,
+    coreStatus: String
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var technicalExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -671,21 +669,43 @@ private fun DisplaySettings(
         Spacer(Modifier.height(12.dp))
 
         Text(
-            "Resolução informada pelo núcleo: ${width} × ${height}",
-            color = Color.LightGray,
-            fontSize = 13.sp
-        )
-
-        Text(
             "Original mantém a proporção do jogo. 4:3 é o formato clássico do PS1.",
             color = Color.LightGray,
             fontSize = 12.sp
         )
+
+        Spacer(Modifier.height(18.dp))
+
+        OutlinedButton(
+            onClick = { technicalExpanded = !technicalExpanded },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.Info, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(if (technicalExpanded) "Ocultar informações técnicas" else "Informações técnicas")
+            Spacer(Modifier.weight(1f))
+            Icon(
+                if (technicalExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = null
+            )
+        }
+
+        if (technicalExpanded) {
+            Spacer(Modifier.height(12.dp))
+            Text("Motor: $engineVersion", color = Color.LightGray, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            Text("Estado do núcleo:", color = White, fontSize = 13.sp)
+            Text(coreStatus, color = Color.LightGray, fontSize = 11.sp)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Resolução informada pelo núcleo: ${width} × ${height}",
+                color = Color.LightGray,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            VideoDiagnostics(diagnostics)
+        }
     }
-
-    Spacer(Modifier.height(16.dp))
-
-    VideoDiagnostics(diagnostics)
 }
 
 @Composable
@@ -1120,18 +1140,6 @@ private fun SPPL1App(
                         fontSize = 11.sp
                     )
 
-                    Text(
-                        engineVersion,
-                        color = Color.LightGray,
-                        fontSize = 11.sp
-                    )
-
-                    Text(
-                        coreStatus,
-                        color = Color.LightGray,
-                        fontSize = 11.sp
-                    )
-
                     Spacer(Modifier.height(24.dp))
 
                     when (selectedTab) {
@@ -1328,7 +1336,9 @@ private fun SPPL1App(
                             },
                             width = videoWidth,
                             height = videoHeight,
-                            diagnostics = videoDiagnostics
+                            diagnostics = videoDiagnostics,
+                            engineVersion = engineVersion,
+                            coreStatus = coreStatus
                         )
                     }
 
